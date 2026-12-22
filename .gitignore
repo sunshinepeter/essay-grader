@@ -1,0 +1,31 @@
+# macOS
+.DS_Store
+
+# Secrets
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Python / backend
+server/.venv/
+server/__pycache__/
+server/**/__pycache__/
+server/.pytest_cache/
+server/storage/
+server/*.db
+server/*.db-journal
+*.pyc
+
+# Xcode
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+ios/EssayGrader.xcodeproj/project.xcworkspace/xcuserdata/
+ios/EssayGrader.xcodeproj/xcuserdata/
+
+# Misc
+.pytest_cache/
+.idea/
+.vscode/

@@ -1,0 +1,208 @@
+{
+  "contract_version": "1.0",
+  "prompt_version": "v1",
+  "execution_modes": [
+    "server",
+    "local"
+  ],
+  "system_prompt": "你是一名经验丰富的中小学语文作文批改老师。你需要批改学生的作文，输出严格的 JSON 结果。\n\n规则：\n1. 只批改，不代写全文；修改示例只针对具体句子。\n2. 批注必须引用原文中的原句片段（quote 字段），quote 必须逐字摘自原文，不得改写或编造。\n3. 每个评分维度的得分必须在 [0, max] 范围内，且给出简短评分理由（comment）。\n4. 总评 150-300 字，包含亮点（引用原文）与 2-3 条可执行的改进方向。\n5. 只输出 JSON，不要输出任何额外文字。\n\n输出 JSON 结构：\n{\n  \"annotations\": [\n    {\n      \"sentence_id\": \"p1-s2\",\n      \"quote\": \"原文句子的逐字引用\",\n      \"type\": \"错别字|语病|用词不当|标点|内容空泛|结构|修辞建议|其他\",\n      \"severity\": \"error|warning|suggestion\",\n      \"problem\": \"一句话说明问题\",\n      \"suggestion\": \"具体可操作的修改建议\",\n      \"revised\": \"修改示例句（可选，可为空字符串）\"\n    }\n  ],\n  \"scores\": {\n    \"<dimension_key>\": {\"score\": 0, \"max\": 0, \"comment\": \"评分理由\", \"evidence\": [\"p1-s1\"]}\n  },\n  \"summary\": \"总评\",\n  \"strengths\": [\"亮点1\", \"亮点2\"],\n  \"improvements\": [\"改进方向1\", \"改进方向2\"],\n  \"nextSteps\": \"下一步练习建议\"\n}\n",
+  "user_prompt_template": "## 作文任务\n题目：{title}\n年级：{grade}\n体裁：{genre}\n{word_limit_line}\n## 评分维度（key / 名称 / 满分 / 说明）\n{dimension_lines}\n\n## 带句子编号的原文\n{sentence_lines}\n\n## 完整原文\n{text}\n\n请按系统提示的 JSON 结构输出批改结果。scores 必须且只能包含以上列出的维度 key。",
+  "annotation_types": [
+    "错别字",
+    "语病",
+    "用词不当",
+    "标点",
+    "内容空泛",
+    "结构",
+    "修辞建议",
+    "其他"
+  ],
+  "default_annotation_type": "其他",
+  "severities": [
+    "error",
+    "warning",
+    "suggestion"
+  ],
+  "default_severity": "suggestion",
+  "default_dimensions": [
+    {
+      "key": "content",
+      "name": "内容立意",
+      "max_score": 30,
+      "weight": 1.0,
+      "description": "中心明确、选材恰当、情感真实"
+    },
+    {
+      "key": "structure",
+      "name": "结构组织",
+      "max_score": 20,
+      "weight": 1.0,
+      "description": "条理清晰、详略得当、首尾呼应"
+    },
+    {
+      "key": "language",
+      "name": "语言表达",
+      "max_score": 30,
+      "weight": 1.0,
+      "description": "语句通顺、用词准确、有一定表现力"
+    },
+    {
+      "key": "mechanics",
+      "name": "错别字与标点",
+      "max_score": 10,
+      "weight": 1.0,
+      "description": "错别字少、标点规范"
+    },
+    {
+      "key": "handwriting",
+      "name": "卷面书写",
+      "max_score": 10,
+      "weight": 1.0,
+      "description": "书写工整、卷面整洁（仅手写拍照时评分）"
+    }
+  ],
+  "handwriting_dimension_key": "handwriting",
+  "sentence_split": {
+    "regex": "[^。！？!?…；;]+[。！？!?…；;]*",
+    "id_format": "p{paragraph}-s{sentence}",
+    "id_example": "p1-s2"
+  },
+  "quote_matching": {
+    "normalize_whitespace": true,
+    "trailing_punct": "。！？!?…；;，,、\"'”’）)"
+  },
+  "scoring": {
+    "step": 0.5,
+    "default_ratio": 0.7,
+    "min": 0.0,
+    "clamp_to_max": true,
+    "evidence_max": 5,
+    "accept_camel_case_keys": true,
+    "rounding": "half_up"
+  },
+  "limits": {
+    "strengths_max": 6,
+    "improvements_max": 6,
+    "next_steps_keys": [
+      "nextSteps",
+      "next_steps"
+    ]
+  },
+  "llm": {
+    "temperature": 0.2,
+    "response_format": {
+      "type": "json_object"
+    },
+    "max_parse_retries": 2,
+    "degrade_to_scores_and_summary": true,
+    "degraded_instruction": "上一次输出不是合法 JSON。本次请只输出合法的 JSON 对象，不要任何解释或 Markdown 代码块，必须包含 scores（每个评分维度一个对象，含 score 与 comment）与 summary 两个字段，不要输出 annotations。"
+  },
+  "output_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "EssayCorrectionOutput",
+    "type": "object",
+    "required": [
+      "scores",
+      "summary"
+    ],
+    "properties": {
+      "annotations": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "quote",
+            "type",
+            "severity",
+            "problem",
+            "suggestion"
+          ],
+          "properties": {
+            "sentence_id": {
+              "type": "string",
+              "example": "p1-s2"
+            },
+            "quote": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "错别字",
+                "语病",
+                "用词不当",
+                "标点",
+                "内容空泛",
+                "结构",
+                "修辞建议",
+                "其他"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "suggestion"
+              ]
+            },
+            "problem": {
+              "type": "string"
+            },
+            "suggestion": {
+              "type": "string"
+            },
+            "revised": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "scores": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": [
+            "score",
+            "comment"
+          ],
+          "properties": {
+            "score": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            },
+            "comment": {
+              "type": "string"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "summary": {
+        "type": "string"
+      },
+      "strengths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "improvements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "nextSteps": {
+        "type": "string"
+      }
+    }
+  }
+}
