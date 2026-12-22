@@ -40,7 +40,9 @@ struct TaskListView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showClassManager) {
+            .sheet(isPresented: $showClassManager, onDismiss: {
+                Task { await reload() }
+            }) {
                 ClassManagerView()
             }
             .sheet(isPresented: $showNewTask) {

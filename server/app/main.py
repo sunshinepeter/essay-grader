@@ -3,16 +3,27 @@ import re
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from .config import settings
-from .database import init_db
+from .database import SessionLocal, init_db
 from .routers import admin, auth, classes, corrections, exports, rubrics, stats, submissions, tasks
+from .services.system_config import apply_saved_settings
+
+ADMIN_UI_DIR = os.path.join(os.path.dirname(__file__), "admin_ui")
 
 
 def create_app() -> FastAPI:
     os.makedirs(os.path.join(settings.storage_dir, "exports"), exist_ok=True)
     os.makedirs(os.path.join(settings.storage_dir, "submissions"), exist_ok=True)
-    app = FastAPI(title=settings.app_name, version="0.2.0")
+    app = FastAPI(title=settings.app_name, version="0.3.0")
+    init_db()
+    db = SessionLocal()
+    try:
+        apply_saved_settings(db)
+    finally:
+        db.close()
     origins = [o.strip() for o in settings.cors_origins.split(",")] if settings.cors_origins else ["*"]
     app.add_middleware(
         CORSMiddleware,
@@ -21,9 +32,15 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    init_db()
     for module in (auth, admin, classes, rubrics, tasks, submissions, corrections, exports, stats):
         app.include_router(module.router)
+
+    if os.path.isdir(ADMIN_UI_DIR):
+        app.mount("/admin", StaticFiles(directory=ADMIN_UI_DIR, html=True), name="admin-ui")
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        return RedirectResponse(url="/admin/")
 
     @app.get("/api/health")
     def health():
@@ -31,6 +48,7 @@ def create_app() -> FastAPI:
             "status": "ok",
             "app": settings.app_name,
             "llm_provider": settings.llm_provider,
+            "llm_model": settings.llm_model,
             "ocr_provider": settings.ocr_provider,
         }
 

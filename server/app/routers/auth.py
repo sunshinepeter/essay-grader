@@ -2,6 +2,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import School, User
@@ -31,14 +32,18 @@ def login(body: LoginIn, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.login == body.login).first()
     if user is None or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid login or password")
+    if user.status == "pending":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号正在等待管理员审核")
+    if user.status == "rejected":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="注册申请未通过审核")
     if user.status != "active":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User disabled")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已被停用，请联系管理员")
     log_audit(db, user, "auth.login", target="user:{}".format(user.id))
     db.commit()
     return _token_response(user)
 
 
-@router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
+@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=None)
 def register(body: RegisterIn, db: Session = Depends(get_db)):
     name = body.name.strip()
     login_name = body.login.strip()
@@ -56,18 +61,26 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
         school = School(name=school_name, settings={})
         db.add(school)
         db.flush()
+    needs_approval = bool(settings.registration_require_approval)
     user = User(
         school_id=school.id,
         role="teacher",
         name=name,
         login=login_name,
         password_hash=hash_password(body.password),
+        status="pending" if needs_approval else "active",
     )
     db.add(user)
     db.flush()
-    log_audit(db, user, "auth.register", target="user:{}".format(user.id))
+    log_audit(db, user, "auth.register", target="user:{}".format(user.id), detail={"pending": needs_approval})
     db.commit()
     db.refresh(user)
+    if needs_approval:
+        return {
+            "pending": True,
+            "message": "注册申请已提交，请等待管理员审核通过后登录",
+            "user": UserOut.model_validate(user).model_dump(),
+        }
     return _token_response(user)
 
 

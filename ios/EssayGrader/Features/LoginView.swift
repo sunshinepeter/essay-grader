@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum AuthMode: String, CaseIterable, Identifiable {
     case login
@@ -18,6 +19,7 @@ struct LoginView: View {
     @State private var password = ""
     @State private var confirmPassword = ""
     @State private var errorMessage: String?
+    @State private var infoMessage: String?
     @State private var busy = false
     @State private var showServer = false
     @State private var serverDraft = ""
@@ -154,6 +156,7 @@ struct LoginView: View {
             .labelsHidden()
             .onChange(of: mode) { _, _ in
                 errorMessage = nil
+                infoMessage = nil
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -163,7 +166,7 @@ struct LoginView: View {
                         .foregroundStyle(FS.textPrimary)
                     Text(mode == .login
                          ? "登录后由学校服务器统一管理班级、任务、批改与导出。"
-                         : "注册后自动登录。同一学校的老师填写相同学校名称即可共享学校信息；不填则创建个人学校。")
+                         : "提交注册申请后需管理员审核通过才能登录。同一学校的老师填写相同学校名称即可共享学校信息；不填则创建个人学校。")
                         .font(.footnote)
                         .foregroundStyle(FS.textSecondary)
                         .lineSpacing(2)
@@ -176,17 +179,17 @@ struct LoginView: View {
                             .font(.system(size: 15))
                             .feishuFieldBackground()
                     }
+                    if mode == .register {
+                        OrganizationNameField(placeholder: "学校名称（可选）", text: $schoolName)
+                            .frame(minHeight: 20)
+                            .feishuFieldBackground()
+                    }
                     TextField("账号（2-64 个字符）", text: $login)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.username)
                         .font(.system(size: 15))
                         .feishuFieldBackground()
-                    if mode == .register {
-                        TextField("学校名称（可选）", text: $schoolName)
-                            .font(.system(size: 15))
-                            .feishuFieldBackground()
-                    }
                     SecureField(mode == .login ? "密码" : "密码（至少 6 位）", text: $password)
                         .textContentType(mode == .login ? .password : .newPassword)
                         .font(.system(size: 15))
@@ -201,6 +204,21 @@ struct LoginView: View {
 
                 if let errorMessage {
                     ErrorBanner(message: errorMessage)
+                }
+                if let infoMessage {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .padding(.top, 1)
+                        Text(infoMessage)
+                            .font(.footnote)
+                            .lineSpacing(2)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(FS.success)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(FS.successSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
                 Button {
@@ -217,7 +235,7 @@ struct LoginView: View {
                             ProgressView()
                                 .tint(.white)
                         }
-                        Text(busy ? (mode == .login ? "登录中…" : "注册中…") : (mode == .login ? "登录" : "注册并登录"))
+                        Text(busy ? (mode == .login ? "登录中…" : "提交中…") : (mode == .login ? "登录" : "提交注册"))
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -302,6 +320,7 @@ struct LoginView: View {
     private func doLogin() async {
         busy = true
         errorMessage = nil
+        infoMessage = nil
         defer { busy = false }
         do {
             try await app.login(login: login.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
@@ -331,21 +350,26 @@ struct LoginView: View {
         }
         busy = true
         errorMessage = nil
+        infoMessage = nil
         defer { busy = false }
         do {
-            try await app.register(
+            let pendingMessage = try await app.register(
                 name: trimmedName,
                 login: trimmedLogin,
                 password: password,
                 schoolName: schoolName.trimmingCharacters(in: .whitespacesAndNewlines)
             )
+            if let pendingMessage {
+                infoMessage = pendingMessage
+                password = ""
+                confirmPassword = ""
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func testServer() async {
-        serverStatus = "正在测试…"
+    private func testServer() async {        serverStatus = "正在测试…"
         serverOK = false
         app.persistServerURL(serverDraft)
         let ok = await app.api.checkHealth()
@@ -355,6 +379,59 @@ struct LoginView: View {
             serverStatus = "连接正常"
         } else {
             serverStatus = "无法连接服务器"
+        }
+    }
+}
+
+private struct OrganizationNameField: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = placeholder
+        field.font = .systemFont(ofSize: 15)
+        field.textColor = .label
+        field.borderStyle = .none
+        field.backgroundColor = .clear
+        field.keyboardType = .default
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.textContentType = nil
+        field.returnKeyType = .done
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if uiView.markedTextRange == nil, uiView.text != text {
+            uiView.text = text
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: OrganizationNameField
+
+        init(_ parent: OrganizationNameField) {
+            self.parent = parent
+        }
+
+        @objc func editingChanged(_ sender: UITextField) {
+            parent.text = sender.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            textField.resignFirstResponder()
+            return true
         }
     }
 }

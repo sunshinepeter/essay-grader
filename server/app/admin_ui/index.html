@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>杏坛点睛 · 后台管理</title>
+  <link rel="stylesheet" href="/admin/style.css" />
+</head>
+<body>
+  <div id="loginView" class="login-view">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-icon">杏</div>
+        <div>
+          <h1>杏坛点睛</h1>
+          <p>后台管理系统</p>
+        </div>
+      </div>
+      <form id="loginForm" class="login-form">
+        <label class="field">
+          <span>管理员账号</span>
+          <input id="loginUsername" type="text" autocomplete="username" placeholder="请输入管理员账号" required />
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <input id="loginPassword" type="password" autocomplete="current-password" placeholder="请输入密码" required />
+        </label>
+        <div id="loginError" class="form-error" hidden></div>
+        <button id="loginSubmit" class="btn btn-primary btn-block" type="submit">登录后台</button>
+      </form>
+      <p class="login-tip">仅具有管理员权限的账号可登录后台</p>
+    </div>
+  </div>
+
+  <div id="appShell" class="app-shell" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-icon small">杏</div>
+        <div>
+          <div class="brand-title">杏坛点睛</div>
+          <div class="brand-sub">后台管理</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-page="overview">
+          <span class="nav-icon">◫</span><span>概览</span>
+        </button>
+        <button class="nav-item" data-page="approvals">
+          <span class="nav-icon">✓</span><span>注册审核</span>
+          <span id="pendingBadge" class="nav-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-page="users">
+          <span class="nav-icon">◉</span><span>用户与权限</span>
+        </button>
+        <button class="nav-item" data-page="classes">
+          <span class="nav-icon">▤</span><span>班级管理</span>
+        </button>
+        <button class="nav-item" data-page="data">
+          <span class="nav-icon">▦</span><span>数据中心</span>
+        </button>
+        <div class="nav-divider"></div>
+        <button class="nav-item" data-page="llm">
+          <span class="nav-icon">✦</span><span>AI 模型配置</span>
+        </button>
+        <button class="nav-item" data-page="server">
+          <span class="nav-icon">⚙</span><span>服务器配置</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="me-info">
+          <div class="avatar" id="meAvatar">管</div>
+          <div class="me-text">
+            <div class="me-name" id="meName">管理员</div>
+            <div class="me-role" id="meLogin">admin</div>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-block" data-action="logout">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h2 id="pageTitle">概览</h2>
+          <p id="pageSubtitle" class="page-subtitle"></p>
+        </div>
+        <div class="topbar-actions">
+          <span class="health-pill" id="healthPill"><i></i>服务运行中</span>
+          <button class="btn btn-ghost" data-action="refresh-page">刷新</button>
+        </div>
+      </header>
+      <section id="pageContent" class="page-content"></section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3 id="modalTitle"></h3>
+        <button class="icon-btn" data-action="modal-close" aria-label="关闭">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <div id="toastRoot" class="toast-root"></div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

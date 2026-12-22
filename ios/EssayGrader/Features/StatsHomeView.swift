@@ -75,6 +75,19 @@ struct StatsHomeView: View {
         }
     }
 
+    private var selectedClass: ClassInfo? {
+        classes.first { $0.id == selectedClassId }
+    }
+
+    private var selectedTask: EssayTask? {
+        tasks.first { $0.id == selectedTaskId }
+    }
+
+    private var classDisplayName: String {
+        guard let c = selectedClass else { return "选择班级" }
+        return c.grade.isEmpty ? c.name : "\(c.name)（\(c.grade)）"
+    }
+
     private var onlinePickers: some View {
         VStack(alignment: .leading, spacing: 0) {
             if classes.isEmpty {
@@ -91,17 +104,24 @@ struct StatsHomeView: View {
                     Text("班级")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(FS.textSecondary)
-                    Spacer()
-                    Picker("班级", selection: $selectedClassId) {
+                    Spacer(minLength: 8)
+                    Menu {
                         ForEach(classes) { c in
-                            Text("\(c.name)（\(c.grade)）").tag(Optional(c.id))
+                            Button {
+                                selectedClassId = c.id
+                                Task { await loadTasksAndStats() }
+                            } label: {
+                                if c.id == selectedClassId {
+                                    Label(c.grade.isEmpty ? c.name : "\(c.name)（\(c.grade)）", systemImage: "checkmark")
+                                } else {
+                                    Text(c.grade.isEmpty ? c.name : "\(c.name)（\(c.grade)）")
+                                }
+                            }
                         }
+                    } label: {
+                        selectorPill(text: classDisplayName, color: FS.primary, soft: FS.primarySoft)
                     }
-                    .pickerStyle(.menu)
-                    .tint(FS.primary)
-                    .onChange(of: selectedClassId) { _, _ in
-                        Task { await loadTasksAndStats() }
-                    }
+                    .frame(maxWidth: 220, alignment: .trailing)
                 }
                 .padding(.vertical, 4)
                 FeishuDivider()
@@ -110,29 +130,55 @@ struct StatsHomeView: View {
                     Text("范围")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(FS.textSecondary)
-                    Spacer()
-                    Picker("范围", selection: $selectedTaskId) {
-                        Text("全部任务（班级学情）").tag(Optional<Int>.none)
-                        ForEach(tasks) { t in
-                            Text(t.title).tag(Optional(t.id))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .tint(FS.primary)
-                    .onChange(of: selectedTaskId) { _, newId in
-                        Task {
-                            if let id = newId {
-                                await loadTaskStats(id)
+                    Spacer(minLength: 8)
+                    Menu {
+                        Button {
+                            selectedTaskId = nil
+                            Task { await loadClassStats() }
+                        } label: {
+                            if selectedTaskId == nil {
+                                Label("全部任务（班级学情）", systemImage: "checkmark")
                             } else {
-                                await loadClassStats()
+                                Text("全部任务（班级学情）")
                             }
                         }
+                        ForEach(tasks) { t in
+                            Button {
+                                selectedTaskId = t.id
+                                Task { await loadTaskStats(t.id) }
+                            } label: {
+                                if t.id == selectedTaskId {
+                                    Label(t.title, systemImage: "checkmark")
+                                } else {
+                                    Text(t.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        selectorPill(text: selectedTask?.title ?? "全部任务", color: FS.purple, soft: FS.purple.opacity(0.12))
                     }
+                    .frame(maxWidth: 220, alignment: .trailing)
                 }
                 .padding(.vertical, 4)
             }
         }
         .feishuCard(padding: 12)
+    }
+
+    private func selectorPill(text: String, color: Color, soft: Color) -> some View {
+        HStack(spacing: 4) {
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(color.opacity(0.8))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(soft, in: Capsule())
     }
 
     private func sectionHeading(_ title: String, _ subtitle: String) -> some View {

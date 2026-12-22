@@ -202,12 +202,14 @@ final class APIClient {
         return token
     }
 
-    func register(name: String, login: String, password: String, schoolName: String) async throws -> TokenResponse {
+    func register(name: String, login: String, password: String, schoolName: String) async throws -> RegisterResponse {
         let payload = RegisterPayload(name: name, login: login, password: password, schoolName: schoolName)
-        let token: TokenResponse = try await request("POST", "/api/auth/register", body: payload)
-        accessToken = token.accessToken
-        refreshToken = token.refreshToken
-        return token
+        let result: RegisterResponse = try await request("POST", "/api/auth/register", body: payload)
+        if let access = result.accessToken, let refresh = result.refreshToken {
+            accessToken = access
+            refreshToken = refresh
+        }
+        return result
     }
 
     func me() async throws -> User {

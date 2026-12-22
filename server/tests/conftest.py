@@ -11,6 +11,7 @@ os.environ["EG_DATABASE_URL"] = "sqlite:///" + os.path.join(_TMP, "test.db")
 os.environ["EG_STORAGE_DIR"] = os.path.join(_TMP, "storage")
 os.environ["EG_LLM_PROVIDER"] = "mock"
 os.environ["EG_OCR_PROVIDER"] = "mock"
+os.environ["EG_REGISTRATION_REQUIRE_APPROVAL"] = "false"
 os.environ["EG_JWT_SECRET"] = "test-secret-0123456789abcdef0123456789abcdef"
 os.environ.pop("EG_LLM_API_KEY", None)
 
