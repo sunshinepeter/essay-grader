@@ -17,6 +17,10 @@ server/*.db
 server/*.db-journal
 *.pyc
 
+# macOS Swift Package
+macos/EssayGraderAdmin/.build/
+macos/EssayGraderAdmin/dist/
+
 # Xcode
 DerivedData/
 build/

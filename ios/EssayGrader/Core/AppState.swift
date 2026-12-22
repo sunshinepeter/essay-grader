@@ -202,10 +202,16 @@ final class AppState: ObservableObject {
         adopt(token)
     }
 
-    func register(name: String, login: String, password: String, schoolName: String) async throws {
+    /// Returns a pending-approval message when the server requires admin review, or nil when logged in.
+    @discardableResult
+    func register(name: String, login: String, password: String, schoolName: String) async throws -> String? {
         api.baseURL = serverURL
-        let token = try await api.register(name: name, login: login, password: password, schoolName: schoolName)
-        adopt(token)
+        let result = try await api.register(name: name, login: login, password: password, schoolName: schoolName)
+        if let access = result.accessToken, let refresh = result.refreshToken, let user = result.user {
+            adopt(TokenResponse(accessToken: access, refreshToken: refresh, tokenType: result.tokenType ?? "bearer", user: user))
+            return nil
+        }
+        return result.message ?? "注册申请已提交，请等待管理员审核通过后登录"
     }
 
     private func adopt(_ token: TokenResponse) {

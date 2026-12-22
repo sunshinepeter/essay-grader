@@ -16,6 +16,15 @@ struct TokenResponse: Codable {
     let user: User
 }
 
+struct RegisterResponse: Codable {
+    let accessToken: String?
+    let refreshToken: String?
+    let tokenType: String?
+    let user: User?
+    let pending: Bool?
+    let message: String?
+}
+
 struct LoginPayload: Codable {
     let login: String
     let password: String

@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # OCR providers: mock (returns a sample essay) | openai_vision (vision chat model)
     ocr_provider: str = "mock"
 
+    # New self-registered accounts stay pending until an admin approves them.
+    registration_require_approval: bool = True
+
     # Optional explicit path to a CJK-capable .ttf/.ttc font for PDF export
     pdf_font_path: str = ""
 
