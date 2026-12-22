@@ -1,0 +1,12 @@
+name: Runner Check
+
+on:
+  push:
+    branches:
+      - feature/admin-console
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ubuntu runner ok"
