@@ -1,0 +1,8 @@
+server/.venv
+server/storage
+server/.pytest_cache
+server/essay_grader.db
+server/tests
+ios
+DESIGN.md
+README.md

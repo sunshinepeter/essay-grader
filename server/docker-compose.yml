@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: essay
+      POSTGRES_PASSWORD: essay
+      POSTGRES_DB: essay
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U essay -d essay"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      EG_DATABASE_URL: postgresql+psycopg://essay:essay@db:5432/essay
+      EG_JWT_SECRET: ${EG_JWT_SECRET:-please-change-me-to-a-long-random-string-at-least-32-chars}
+      EG_LLM_PROVIDER: ${EG_LLM_PROVIDER:-mock}
+      EG_LLM_BASE_URL: ${EG_LLM_BASE_URL:-https://api.openai.com/v1}
+      EG_LLM_API_KEY: ${EG_LLM_API_KEY:-}
+      EG_LLM_MODEL: ${EG_LLM_MODEL:-gpt-4o-mini}
+      EG_OCR_PROVIDER: ${EG_OCR_PROVIDER:-mock}
+    volumes:
+      - storage:/data/storage
+
+volumes:
+  pgdata:
+  storage:

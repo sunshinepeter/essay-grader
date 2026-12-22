@@ -1,0 +1,240 @@
+{
+  "name": "sample_essay_basic",
+  "description": "两端（服务端 Python / iPad Swift）回放用样卷：覆盖批注防幻觉、类型/严重程度降级、分数钳制与 0.5 步长舍入、默认分、列表裁剪与数量上限。",
+  "input": {
+    "text": "我的暑假\n今年暑假，我回到了乡下奶奶家。那里的天很蓝，水很清。\n我和小伙伴们在河边玩耍，然后捉迷藏，然后在夕阳下回家。\n奶奶做的饭菜很香，我因该多帮奶奶做家务。\n这个暑假让我很难忘",
+    "task": {
+      "title": "我的暑假",
+      "grade": "八年级",
+      "genre": "记叙文",
+      "word_limit": 600
+    },
+    "dimensions": [
+      {
+        "key": "content",
+        "name": "内容立意",
+        "max_score": 30,
+        "weight": 1.0,
+        "description": "中心明确、选材恰当、情感真实"
+      },
+      {
+        "key": "structure",
+        "name": "结构组织",
+        "max_score": 20,
+        "weight": 1.0,
+        "description": "条理清晰、详略得当、首尾呼应"
+      },
+      {
+        "key": "language",
+        "name": "语言表达",
+        "max_score": 30,
+        "weight": 1.0,
+        "description": "语句通顺、用词准确、有一定表现力"
+      },
+      {
+        "key": "mechanics",
+        "name": "错别字与标点",
+        "max_score": 10,
+        "weight": 1.0,
+        "description": "错别字少、标点规范"
+      }
+    ],
+    "sentences": [
+      {
+        "sentence_id": "p1-s1",
+        "text": "我的暑假"
+      },
+      {
+        "sentence_id": "p2-s1",
+        "text": "今年暑假，我回到了乡下奶奶家。"
+      },
+      {
+        "sentence_id": "p2-s2",
+        "text": "那里的天很蓝，水很清。"
+      },
+      {
+        "sentence_id": "p3-s1",
+        "text": "我和小伙伴们在河边玩耍，然后捉迷藏，然后在夕阳下回家。"
+      },
+      {
+        "sentence_id": "p4-s1",
+        "text": "奶奶做的饭菜很香，我因该多帮奶奶做家务。"
+      },
+      {
+        "sentence_id": "p5-s1",
+        "text": "这个暑假让我很难忘"
+      }
+    ]
+  },
+  "raw_llm_output": {
+    "annotations": [
+      {
+        "sentence_id": "p4-s1",
+        "quote": "我因该多帮奶奶做家务。",
+        "type": "错别字",
+        "severity": "error",
+        "problem": "“因该”是错别字",
+        "suggestion": "应写作“应该”。",
+        "revised": "奶奶做的饭菜很香，我应该多帮奶奶做家务。"
+      },
+      {
+        "sentence_id": "p4-s1",
+        "quote": "我因该多帮奶奶做家务。",
+        "type": "用词不当",
+        "severity": "fatal",
+        "problem": "严重程度超出词表",
+        "suggestion": "按默认值降级为 suggestion",
+        "revised": ""
+      },
+      {
+        "sentence_id": "p1-s1",
+        "quote": "这句话原文里根本没有。",
+        "type": "语病",
+        "severity": "warning",
+        "problem": "编造的引用应被丢弃",
+        "suggestion": "应被丢弃",
+        "revised": ""
+      },
+      {
+        "sentence_id": "p9-s9",
+        "quote": "那里的天很蓝，水很清。",
+        "type": "未知类型",
+        "severity": "warning",
+        "problem": "句编号与类型非法",
+        "suggestion": "降级为默认类型与空句编号",
+        "revised": ""
+      }
+    ],
+    "scores": {
+      "content": {
+        "score": 26.3,
+        "max": 30,
+        "comment": "中心明确，选材真实",
+        "evidence": [
+          "p1-s1"
+        ]
+      },
+      "structure": {
+        "score": "15.2",
+        "max": 20,
+        "comment": "条理基本清楚"
+      },
+      "language": {
+        "score": 100,
+        "max": 30,
+        "comment": "语句通顺",
+        "evidence": [
+          "p2-s1",
+          "p3-s1",
+          "p4-s1",
+          "p5-s1",
+          "p1-s1",
+          "p2-s2"
+        ]
+      },
+      "mechanics": {
+        "score": "abc",
+        "comment": "存在错别字"
+      }
+    },
+    "summary": "本文记叙了暑假回乡下奶奶家的经历，内容真实，但存在错别字与标点问题，建议逐句修改。",
+    "strengths": [
+      "亮点1",
+      "亮点2",
+      "  ",
+      "亮点3",
+      "亮点4",
+      "亮点5",
+      "亮点6",
+      "亮点7"
+    ],
+    "improvements": [
+      "改进1",
+      "改进2"
+    ],
+    "nextSteps": "建议按批注逐句修改后再通读一遍。"
+  },
+  "expected_user_prompt": "## 作文任务\n题目：我的暑假\n年级：八年级\n体裁：记叙文\n字数要求：约 600 字\n\n## 评分维度（key / 名称 / 满分 / 说明）\n- content / 内容立意 / 30 / 中心明确、选材恰当、情感真实\n- structure / 结构组织 / 20 / 条理清晰、详略得当、首尾呼应\n- language / 语言表达 / 30 / 语句通顺、用词准确、有一定表现力\n- mechanics / 错别字与标点 / 10 / 错别字少、标点规范\n\n## 带句子编号的原文\n[p1-s1] 我的暑假\n[p2-s1] 今年暑假，我回到了乡下奶奶家。\n[p2-s2] 那里的天很蓝，水很清。\n[p3-s1] 我和小伙伴们在河边玩耍，然后捉迷藏，然后在夕阳下回家。\n[p4-s1] 奶奶做的饭菜很香，我因该多帮奶奶做家务。\n[p5-s1] 这个暑假让我很难忘\n\n## 完整原文\n我的暑假\n今年暑假，我回到了乡下奶奶家。那里的天很蓝，水很清。\n我和小伙伴们在河边玩耍，然后捉迷藏，然后在夕阳下回家。\n奶奶做的饭菜很香，我因该多帮奶奶做家务。\n这个暑假让我很难忘\n\n请按系统提示的 JSON 结构输出批改结果。scores 必须且只能包含以上列出的维度 key。",
+  "expected": {
+    "annotations": [
+      {
+        "sentence_id": "p4-s1",
+        "quote": "我因该多帮奶奶做家务。",
+        "type": "错别字",
+        "severity": "error",
+        "problem": "“因该”是错别字",
+        "suggestion": "应写作“应该”。",
+        "revised": "奶奶做的饭菜很香，我应该多帮奶奶做家务。"
+      },
+      {
+        "sentence_id": "p4-s1",
+        "quote": "我因该多帮奶奶做家务。",
+        "type": "用词不当",
+        "severity": "suggestion",
+        "problem": "严重程度超出词表",
+        "suggestion": "按默认值降级为 suggestion",
+        "revised": ""
+      },
+      {
+        "sentence_id": "",
+        "quote": "那里的天很蓝，水很清。",
+        "type": "其他",
+        "severity": "warning",
+        "problem": "句编号与类型非法",
+        "suggestion": "降级为默认类型与空句编号",
+        "revised": ""
+      }
+    ],
+    "annotations_dropped": 1,
+    "scores": {
+      "content": {
+        "score": 26.5,
+        "max": 30.0,
+        "comment": "中心明确，选材真实",
+        "evidence": [
+          "p1-s1"
+        ]
+      },
+      "structure": {
+        "score": 15.0,
+        "max": 20.0,
+        "comment": "条理基本清楚",
+        "evidence": []
+      },
+      "language": {
+        "score": 30.0,
+        "max": 30.0,
+        "comment": "语句通顺",
+        "evidence": [
+          "p2-s1",
+          "p3-s1",
+          "p4-s1",
+          "p5-s1",
+          "p1-s1"
+        ]
+      },
+      "mechanics": {
+        "score": 7.0,
+        "max": 10.0,
+        "comment": "存在错别字",
+        "evidence": []
+      }
+    },
+    "total_score": 78.5,
+    "total_max": 90.0,
+    "summary": "本文记叙了暑假回乡下奶奶家的经历，内容真实，但存在错别字与标点问题，建议逐句修改。",
+    "strengths": [
+      "亮点1",
+      "亮点2",
+      "亮点3",
+      "亮点4",
+      "亮点5",
+      "亮点6"
+    ],
+    "improvements": [
+      "改进1",
+      "改进2"
+    ],
+    "next_steps": "建议按批注逐句修改后再通读一遍。"
+  }
+}
