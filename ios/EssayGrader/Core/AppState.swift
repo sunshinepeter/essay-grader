@@ -79,9 +79,14 @@ final class AppState: ObservableObject {
     @Published var isOffline = false
     @Published var llmConfig: LLMConfig
     @Published var showDirectModeNotice = false
+    @Published var isSyncing = false
+    @Published var lastSyncMessage: String?
+    @Published var lastSyncFailed = false
+    @Published var pendingSyncCount = 0
 
     let api: APIClient
     let offline: OfflineStore
+    private var syncTask: Task<Void, Never>?
 
     private static let cachedUserKey = "cachedUserJSON"
     private static let directModeNoticeKey = "directModeNoticeAcknowledged"
@@ -122,6 +127,11 @@ final class AppState: ObservableObject {
 
     /// Direct-only mode can be used without a server account.
     var canUseAppWithoutLogin: Bool { connectionMode == .directOnly }
+
+    /// True when there is a logged-in server session that can receive locally-created data.
+    var canSyncToServer: Bool {
+        isOnline && connectionMode != .directOnly && KeychainStore.get("accessToken") != nil
+    }
 
     var modeBadge: String {
         switch connectionMode {
@@ -183,6 +193,7 @@ final class AppState: ObservableObject {
                     let me = try await api.me()
                     user = me
                     cacheUser(me)
+                    scheduleSync()
                 } catch {
                     api.setTokens(access: nil, refresh: nil)
                 }
@@ -220,6 +231,7 @@ final class AppState: ObservableObject {
         cacheUser(token.user)
         user = token.user
         isOffline = false
+        scheduleSync()
     }
 
     func enterDirectMode() {
@@ -236,19 +248,68 @@ final class AppState: ObservableObject {
         }
         let reachable = await api.checkHealth()
         if reachable {
-            if isOffline, user == nil, let cached = loadCachedUser() {
-                // session was restored offline with cached user; try restoring tokens
-                if let access = KeychainStore.get("accessToken"), let refresh = KeychainStore.get("refreshToken") {
-                    api.baseURL = serverURL
-                    api.setTokens(access: access, refresh: refresh)
-                }
+            api.baseURL = serverURL
+            if let access = KeychainStore.get("accessToken"), let refresh = KeychainStore.get("refreshToken") {
+                api.setTokens(access: access, refresh: refresh)
+            }
+            if user == nil, let cached = loadCachedUser() {
                 user = cached
             }
             isOffline = false
+            await syncIfNeeded()
         } else {
             isOffline = true
         }
         return reachable
+    }
+
+    // MARK: - Local -> server sync
+
+    func refreshPendingSyncCount() {
+        pendingSyncCount = offline.pendingSyncCount()
+    }
+
+    private func scheduleSync() {
+        guard canSyncToServer else {
+            refreshPendingSyncCount()
+            return
+        }
+        Task { await self.syncIfNeeded() }
+    }
+
+    func syncIfNeeded() async {
+        refreshPendingSyncCount()
+        guard canSyncToServer else { return }
+        if let existing = syncTask {
+            await existing.value
+            return
+        }
+        guard pendingSyncCount > 0 else { return }
+        let task = Task { await self.performSync() }
+        syncTask = task
+        await task.value
+        syncTask = nil
+    }
+
+    private func performSync() async {
+        isSyncing = true
+        lastSyncFailed = false
+        defer {
+            isSyncing = false
+            refreshPendingSyncCount()
+        }
+        do {
+            let count = try await LocalSyncManager(api: api, offline: offline, user: user).run()
+            if count > 0 {
+                lastSyncMessage = "已同步 \(count) 项本地数据到服务器"
+                lastSyncFailed = false
+            } else {
+                lastSyncMessage = "本地没有待同步的数据"
+            }
+        } catch {
+            lastSyncMessage = "同步失败：\(error.localizedDescription)（联网后会继续自动重试）"
+            lastSyncFailed = true
+        }
     }
 
     func logout() {

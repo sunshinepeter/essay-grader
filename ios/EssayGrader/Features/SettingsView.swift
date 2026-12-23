@@ -20,6 +20,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 accountSection
+                syncSection
                 serverSection
                 llmSection
                 aboutSection
@@ -30,7 +31,10 @@ struct SettingsView: View {
             .environment(\.defaultMinListRowHeight, 44)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { loadDrafts() }
+            .onAppear {
+                loadDrafts()
+                app.refreshPendingSyncCount()
+            }
         }
     }
 
@@ -99,6 +103,32 @@ struct SettingsView: View {
             }
         } header: {
             Text("账号")
+        }
+        .listRowBackground(FS.card)
+    }
+
+    @ViewBuilder
+    private var syncSection: some View {
+        Section {
+            LabeledContent("待同步本地数据", value: "\(app.pendingSyncCount) 项")
+            if let msg = app.lastSyncMessage {
+                Text(msg)
+                    .font(.footnote)
+                    .foregroundStyle(app.lastSyncFailed ? FS.danger : FS.success)
+                    .lineSpacing(2)
+            }
+            Button(app.isSyncing ? "正在同步…" : "立即同步到服务器") {
+                Task { await app.syncIfNeeded() }
+            }
+            .disabled(app.isSyncing || !app.canSyncToServer || app.pendingSyncCount == 0)
+            .fontWeight(.medium)
+        } header: {
+            Text("本地数据同步")
+        } footer: {
+            Text(app.canSyncToServer
+                 ? "在直连 / 离线模式下创建的班级、学生、任务、作文、图片以及本地 AI 批改与复核结果，会在连上服务器后自动按顺序同步到服务器，并把本地数据替换为服务器记录；同步失败时会保留本地数据，联网后自动重试。"
+                 : "当前未连接服务器或未登录。本地保存的班级、学生、任务、作文、图片、AI 批改与复核结果会保留在本机，登录服务器并连接后会自动同步到服务器。")
+                .foregroundStyle(FS.textSecondary)
         }
         .listRowBackground(FS.card)
     }
@@ -241,10 +271,14 @@ struct SettingsView: View {
         serverMessage = "正在测试…"
         defer { testingServer = false }
         app.persistServerURL(serverDraft)
-        let ok = await app.api.checkHealth()
+        let ok: Bool
+        if app.connectionMode == .directOnly {
+            ok = await app.api.checkHealth()
+        } else {
+            ok = await app.refreshConnectivity()
+        }
         serverOK = ok
         if ok {
-            app.isOffline = false
             serverMessage = "连接正常"
         } else {
             app.isOffline = app.connectionMode != .directOnly

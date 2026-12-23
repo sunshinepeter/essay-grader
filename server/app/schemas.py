@@ -279,6 +279,83 @@ class ImportResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Local workspace sync (iOS direct / offline mode -> server)
+# ---------------------------------------------------------------------------
+
+
+class SyncClassIn(BaseModel):
+    client_id: int
+    name: str = Field(min_length=1, max_length=64)
+    grade: str = ""
+
+
+class SyncStudentIn(BaseModel):
+    client_id: int
+    class_client_id: int
+    student_no: str = ""
+    name: str = Field(min_length=1, max_length=64)
+
+
+class SyncTaskIn(BaseModel):
+    client_id: int
+    class_client_id: int
+    title: str = Field(min_length=1, max_length=200)
+    grade: str = ""
+    genre: str = ""
+    word_limit: Optional[int] = None
+
+
+class SyncResultIn(BaseModel):
+    version: Optional[int] = None
+    ai_result: Dict[str, Any] = {}
+    teacher_result: Optional[Dict[str, Any]] = None
+    model: str = ""
+    prompt_version: str = ""
+    token_usage: Dict[str, Any] = {}
+    final_score: Optional[float] = None
+    reviewed_at: Optional[datetime] = None
+    annotations: List[AnnotationIn] = []
+
+
+class SyncSubmissionIn(BaseModel):
+    client_id: int
+    task_client_id: int
+    student_client_id: int = 0
+    student_name: str = ""
+    student_no: str = ""
+    source_type: str = "text"
+    raw_text: Optional[str] = None
+    ocr_text: Optional[str] = None
+    clean_text: Optional[str] = None
+    status: str = "pending"
+    result: Optional[SyncResultIn] = None
+
+
+class SyncRequest(BaseModel):
+    classes: List[SyncClassIn] = []
+    students: List[SyncStudentIn] = []
+    tasks: List[SyncTaskIn] = []
+    submissions: List[SyncSubmissionIn] = []
+
+
+class SyncMapping(BaseModel):
+    client_id: int
+    server_id: int
+
+
+class SyncSubmissionMapping(SyncMapping):
+    student_id: int = 0
+    image_count: int = 0
+
+
+class SyncResponse(BaseModel):
+    classes: List[SyncMapping] = []
+    students: List[SyncMapping] = []
+    tasks: List[SyncMapping] = []
+    submissions: List[SyncSubmissionMapping] = []
+
+
+# ---------------------------------------------------------------------------
 # Admin console
 # ---------------------------------------------------------------------------
 
