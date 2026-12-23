@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .database import SessionLocal, init_db
-from .routers import admin, auth, classes, corrections, exports, rubrics, stats, submissions, tasks
+from .routers import admin, auth, classes, corrections, exports, rubrics, stats, submissions, sync, tasks
 from .services.system_config import apply_saved_settings
 
 ADMIN_UI_DIR = os.path.join(os.path.dirname(__file__), "admin_ui")
@@ -32,7 +32,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    for module in (auth, admin, classes, rubrics, tasks, submissions, corrections, exports, stats):
+    for module in (auth, admin, classes, rubrics, tasks, submissions, corrections, exports, stats, sync):
         app.include_router(module.router)
 
     if os.path.isdir(ADMIN_UI_DIR):

@@ -431,7 +431,7 @@ struct ReviewWorkspaceView: View {
         defer { savingEssayText = false }
         do {
             if isLocal {
-                app.offline.updateSubmission(taskId: taskId, submissionId: submissionId) { sub in
+                app.offline.updateSubmission(taskId: taskId, submissionId: submissionId, markDirty: true) { sub in
                     sub.cleanText = text
                     if sub.sourceType == "image" {
                         sub.ocrText = text
@@ -1280,7 +1280,7 @@ struct ReviewWorkspaceView: View {
             annotations: outcome.annotations
         )
         app.offline.saveLocalResult(res)
-        app.offline.updateSubmission(taskId: taskId, submissionId: submissionId) { $0.status = "corrected" }
+        app.offline.updateSubmission(taskId: taskId, submissionId: submissionId, markDirty: true) { $0.status = "corrected" }
         submission.status = "corrected"
         apply(result: res)
         if outcome.degraded {
@@ -1310,7 +1310,7 @@ struct ReviewWorkspaceView: View {
                     updated.reviewedAt = OfflineStore.timestamp()
                     updated.annotations = normalized
                     app.offline.saveLocalResult(updated)
-                    app.offline.updateSubmission(taskId: taskId, submissionId: submissionId) { $0.status = "reviewed" }
+                    app.offline.updateSubmission(taskId: taskId, submissionId: submissionId, markDirty: true) { $0.status = "reviewed" }
                     submission.status = "reviewed"
                     apply(result: updated)
                 } else {

@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  macos-admin:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build macOS admin app
+        run: |
+          chmod +x macos/EssayGraderAdmin/build_app.sh
+          ./macos/EssayGraderAdmin/build_app.sh
+
+      - name: Package macOS app
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent "macos/EssayGraderAdmin/dist/杏坛点睛管理端.app" "dist/XingtanDianjing-Admin-macOS.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-admin
+          path: dist/XingtanDianjing-Admin-macOS.zip
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build unsigned iOS archive
+        run: |
+          cd ios
+          xcodebuild -project EssayGrader.xcodeproj -scheme EssayGrader -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/EssayGrader.xcarchive" archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/EssayGrader.xcarchive/Products/Applications/EssayGrader.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist/XingtanDianjing-iOS-unsigned.ipa" Payload)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/XingtanDianjing-iOS-unsigned.ipa
+          if-no-files-found: error
+
+  release:
+    needs: [macos-admin, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --title "杏坛点睛 ${TAG#v}" \
+            --notes-file .github/RELEASE_NOTES.md

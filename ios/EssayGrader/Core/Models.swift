@@ -376,3 +376,82 @@ struct LocalTask: Codable, Identifiable, Equatable {
     var submissionCount: Int = 0
     var reviewedCount: Int = 0
 }
+
+// MARK: - Local workspace sync (direct / offline -> server)
+
+struct SyncClassPayload: Codable {
+    let clientId: Int
+    let name: String
+    let grade: String
+}
+
+struct SyncStudentPayload: Codable {
+    let clientId: Int
+    let classClientId: Int
+    let studentNo: String
+    let name: String
+}
+
+struct SyncTaskPayload: Codable {
+    let clientId: Int
+    let classClientId: Int
+    let title: String
+    let grade: String
+    let genre: String
+    let wordLimit: Int?
+}
+
+struct SyncResultPayload: Codable {
+    let version: Int?
+    let aiResult: ResultContent
+    let teacherResult: ResultContent?
+    let model: String
+    let promptVersion: String
+    let finalScore: Double?
+    let reviewedAt: String?
+    let annotations: [Annotation]
+}
+
+struct SyncSubmissionPayload: Codable {
+    let clientId: Int
+    let taskClientId: Int
+    let studentClientId: Int
+    let studentName: String
+    let studentNo: String
+    let sourceType: String
+    let rawText: String?
+    let ocrText: String?
+    let cleanText: String?
+    let status: String
+    let result: SyncResultPayload?
+}
+
+struct SyncRequestPayload: Codable {
+    let classes: [SyncClassPayload]
+    let students: [SyncStudentPayload]
+    let tasks: [SyncTaskPayload]
+    let submissions: [SyncSubmissionPayload]
+
+    var hasWork: Bool {
+        !classes.isEmpty || !students.isEmpty || !tasks.isEmpty || !submissions.isEmpty
+    }
+}
+
+struct SyncMappingItem: Codable, Equatable {
+    let clientId: Int
+    let serverId: Int
+}
+
+struct SyncSubmissionMappingItem: Codable, Equatable {
+    let clientId: Int
+    let serverId: Int
+    let studentId: Int
+    let imageCount: Int
+}
+
+struct SyncResponsePayload: Codable {
+    let classes: [SyncMappingItem]
+    let students: [SyncMappingItem]
+    let tasks: [SyncMappingItem]
+    let submissions: [SyncSubmissionMappingItem]
+}

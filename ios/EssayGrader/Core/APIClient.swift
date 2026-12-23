@@ -408,6 +408,12 @@ final class APIClient {
         try await request("PATCH", "/api/submissions/\(submissionId)/review", body: payload)
     }
 
+    // MARK: - Local workspace sync
+
+    func syncLocal(_ payload: SyncRequestPayload) async throws -> SyncResponsePayload {
+        try await request("POST", "/api/sync", body: payload)
+    }
+
     // MARK: - Exports
 
     func createExport(exportType: String, submissionId: Int?, taskId: Int?) async throws -> ExportInfo {

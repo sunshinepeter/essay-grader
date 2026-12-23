@@ -22,6 +22,8 @@ final class OfflineStore {
 
     private static let seqKey = "local_global_seq"
     private static let localTasksKey = "local_tasks"
+    private static let dirtySubmissionsKey = "sync_dirty_submissions"
+    private static let dirtyResultsKey = "sync_dirty_results"
 
     init() {
         do {
@@ -197,6 +199,10 @@ final class OfflineStore {
     func saveLocalResult(_ result: CorrectionResult) {
         save("local_result-\(result.submissionId)", result)
         save("cache_result-\(result.submissionId)", result)
+        markDirtyResult(result.submissionId)
+        if result.submissionId > 0 {
+            markDirtySubmission(result.submissionId)
+        }
     }
 
     // MARK: - Server snapshot cache (also the local workspace store when offline / direct mode)
@@ -250,6 +256,10 @@ final class OfflineStore {
     func clearCachedResult(submissionId: Int) {
         remove("local_result-\(submissionId)")
         remove("cache_result-\(submissionId)")
+        remove("cache_result_stamp-\(submissionId)")
+    }
+
+    func clearResultStamp(submissionId: Int) {
         remove("cache_result_stamp-\(submissionId)")
     }
 
@@ -484,6 +494,9 @@ final class OfflineStore {
             }
             subs[idx].updatedAt = Self.timestamp()
             result = subs[idx]
+            if submissionId > 0 {
+                markDirtySubmission(submissionId)
+            }
         }
         return result
     }
@@ -501,14 +514,23 @@ final class OfflineStore {
         remove("cache_result_stamp-\(submissionId)")
         remove("local_img-\(submissionId)")
         removeCachedServerImages(submissionId: submissionId)
+        clearDirtyForSubmission(submissionId)
         refreshTaskCounts(taskId: taskId)
     }
 
-    func updateSubmission(taskId: Int, submissionId: Int, mutate: (inout Submission) -> Void) {
+    func updateSubmission(
+        taskId: Int,
+        submissionId: Int,
+        markDirty: Bool = false,
+        mutate: (inout Submission) -> Void
+    ) {
         updateCachedSubmissions(taskId: taskId) { subs in
             guard let idx = subs.firstIndex(where: { $0.id == submissionId }) else { return }
             mutate(&subs[idx])
             subs[idx].updatedAt = Self.timestamp()
+        }
+        if markDirty {
+            markDirtySubmission(submissionId)
         }
     }
 
@@ -573,6 +595,140 @@ final class OfflineStore {
         save("cache_tasks-\(classId)", tasks)
         save("cache_classes", classes)
         UserDefaults.standard.set(true, forKey: "local_workspace_migrated_v2")
+    }
+
+    // MARK: - Local -> server sync bookkeeping
+
+    private func dirtySet(_ key: String) -> Set<Int> {
+        Set(load(key, as: [Int].self) ?? [])
+    }
+
+    private func saveDirtySet(_ key: String, _ set: Set<Int>) {
+        save(key, Array(set).sorted())
+    }
+
+    func dirtySubmissionIds() -> Set<Int> { dirtySet(Self.dirtySubmissionsKey) }
+    func dirtyResultIds() -> Set<Int> { dirtySet(Self.dirtyResultsKey) }
+
+    func markDirtySubmission(_ id: Int) {
+        var set = dirtySubmissionIds()
+        if set.insert(id).inserted {
+            saveDirtySet(Self.dirtySubmissionsKey, set)
+        }
+    }
+
+    func markDirtyResult(_ id: Int) {
+        var set = dirtyResultIds()
+        if set.insert(id).inserted {
+            saveDirtySet(Self.dirtyResultsKey, set)
+        }
+    }
+
+    private func clearDirtyForSubmission(_ id: Int) {
+        var subs = dirtySubmissionIds()
+        if subs.remove(id) != nil {
+            saveDirtySet(Self.dirtySubmissionsKey, subs)
+        }
+        var results = dirtyResultIds()
+        if results.remove(id) != nil {
+            saveDirtySet(Self.dirtyResultsKey, results)
+        }
+    }
+
+    func clearDirtySubmission(_ id: Int) {
+        clearDirtyForSubmission(id)
+    }
+
+    func pendingSyncCount() -> Int {
+        let classes = cachedClasses()
+        var count = classes.filter { $0.id < 0 }.count
+        var taskIds = Set<Int>()
+        var countedSubs = Set<Int>()
+        var cachedPositiveSubs = Set<Int>()
+        for klass in classes {
+            count += cachedStudents(classId: klass.id).filter { $0.id < 0 }.count
+            for task in cachedTasks(classId: klass.id) {
+                if task.id < 0 { count += 1 }
+                taskIds.insert(task.id)
+            }
+        }
+        for taskId in taskIds {
+            for sub in cachedSubmissions(taskId: taskId) {
+                if sub.id < 0, countedSubs.insert(sub.id).inserted {
+                    count += 1
+                } else if sub.id > 0 {
+                    cachedPositiveSubs.insert(sub.id)
+                }
+            }
+        }
+        for id in dirtySubmissionIds() where cachedPositiveSubs.contains(id) && !countedSubs.contains(id) {
+            count += 1
+        }
+        return count
+    }
+
+    /// Move local artifacts (images / saved result / composites) from the temporary negative id to the server id.
+    func migrateLocalSubmission(localId: Int, serverId: Int) {
+        let dir = imageCacheDirectory
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
+            let prefix = "sub-\(localId)-img-"
+            for name in names where name.hasPrefix(prefix) {
+                let suffix = String(name.dropFirst(prefix.count))
+                let src = dir.appendingPathComponent(name)
+                let dst = dir.appendingPathComponent("sub-\(serverId)-img-\(suffix)")
+                try? FileManager.default.removeItem(at: dst)
+                try? FileManager.default.moveItem(at: src, to: dst)
+            }
+        }
+        let local = load("local_result-\(localId)", as: CorrectionResult.self)
+        let cached = load("cache_result-\(localId)", as: CorrectionResult.self)
+        if let source = local ?? cached {
+            var updated = source
+            updated.submissionId = serverId
+            save("local_result-\(serverId)", updated)
+            save("cache_result-\(serverId)", updated)
+        }
+        remove("local_result-\(localId)")
+        remove("cache_result-\(localId)")
+        remove("cache_result_stamp-\(localId)")
+        remove("local_img-\(localId)")
+        removeCacheFiles(prefix: "comp-\(localId)-")
+        clearDirtyForSubmission(localId)
+    }
+
+    func applySyncedClasses(_ server: [ClassInfo], syncedLocalIds: Set<Int>) {
+        let leftovers = cachedClasses().filter { $0.id < 0 && !syncedLocalIds.contains($0.id) }
+        save("cache_classes", server + leftovers)
+    }
+
+    func replaceSyncedStudents(classId: Int, _ server: [Student], syncedLocalIds: Set<Int>) {
+        let raw = load("cache_students-\(classId)", as: [Student].self) ?? []
+        let leftovers = raw.filter { $0.id < 0 && !syncedLocalIds.contains($0.id) }
+        save("cache_students-\(classId)", server + leftovers)
+        updateStudentCount(classId: classId)
+    }
+
+    func replaceSyncedTasks(classId: Int, _ server: [EssayTask], syncedLocalIds: Set<Int>) {
+        let raw = load("cache_tasks-\(classId)", as: [EssayTask].self) ?? []
+        let leftovers = raw.filter { $0.id < 0 && !syncedLocalIds.contains($0.id) }
+        save("cache_tasks-\(classId)", server + leftovers)
+    }
+
+    func replaceSyncedSubmissions(taskId: Int, _ server: [Submission], syncedLocalIds: Set<Int>) {
+        let raw = load("cache_subs-\(taskId)", as: [Submission].self) ?? []
+        let leftovers = raw.filter { $0.id < 0 && !syncedLocalIds.contains($0.id) }
+        save("cache_subs-\(taskId)", server + leftovers)
+        refreshTaskCounts(taskId: taskId)
+    }
+
+    func cleanupSyncedLocalCaches(localClassIds: Set<Int>, localTaskIds: Set<Int>) {
+        for id in localClassIds {
+            remove("cache_students-\(id)")
+            remove("cache_tasks-\(id)")
+        }
+        for id in localTaskIds {
+            remove("cache_subs-\(id)")
+        }
     }
 
     // MARK: - Server image disk cache

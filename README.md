@@ -13,6 +13,16 @@
 | `ios/` | SwiftUI 客户端（iPhone / iPad 通用，M1 骨架，含直连大模型模式），构建时把 `shared/ai-contract.json` 复制进 App Bundle | 已实现并编译通过 |
 | `macos/` | 原生 macOS 管理客户端（SwiftUI，调用同一套 `/api/admin/*` 接口） | 已实现并打包为 `.app` |
 
+## 下载安装
+
+前往 [GitHub Releases](https://github.com/sunshinepeter/essay-grader/releases/latest) 下载最新构建：
+
+- **macOS 管理端**：`XingtanDianjing-Admin-macOS.zip`，解压后将 `杏坛点睛管理端.app` 拖入「应用程序」。应用为 ad-hoc 签名、未公证，首次打开如被拦截，请右键「打开」或执行 `xattr -dr com.apple.quarantine /Applications/杏坛点睛管理端.app`。
+- **iOS 客户端**：`XingtanDianjing-iOS-unsigned.ipa`，未签名 IPA，需要用 Sideloadly / AltStore / 爱思助手等工具使用自己的 Apple ID 重签安装（免费 Apple ID 有效期约 7 天），或直接用 Xcode 打开 `ios/EssayGrader.xcodeproj` 运行到真机。
+- `SHA256SUMS.txt` 为发布包的校验值。
+
+推送 `v*` 标签（例如 `git tag v0.3.0 && git push origin v0.3.0`）会触发 [.github/workflows/release.yml](./.github/workflows/release.yml) 自动构建两个客户端并创建 Release。
+
 ---
 
 ## 服务端 `server/`

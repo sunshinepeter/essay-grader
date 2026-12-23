@@ -270,6 +270,7 @@ struct TaskListView: View {
             await app.refreshConnectivity()
         }
         if online {
+            await app.syncIfNeeded()
             await loadOnline()
         } else {
             loadLocal()
