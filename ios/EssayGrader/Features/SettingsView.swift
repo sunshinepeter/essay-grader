@@ -21,6 +21,7 @@ struct SettingsView: View {
             Form {
                 accountSection
                 syncSection
+                quotaSection
                 serverSection
                 llmSection
                 aboutSection
@@ -34,6 +35,7 @@ struct SettingsView: View {
             .onAppear {
                 loadDrafts()
                 app.refreshPendingSyncCount()
+                Task { await app.refreshQuotaStatus() }
             }
         }
     }
@@ -128,6 +130,43 @@ struct SettingsView: View {
             Text(app.canSyncToServer
                  ? "在直连 / 离线模式下创建的班级、学生、任务、作文、图片以及本地 AI 批改与复核结果，会在连上服务器后自动按顺序同步到服务器，并把本地数据替换为服务器记录；同步失败时会保留本地数据，联网后自动重试。"
                  : "当前未连接服务器或未登录。本地保存的班级、学生、任务、作文、图片、AI 批改与复核结果会保留在本机，登录服务器并连接后会自动同步到服务器。")
+                .foregroundStyle(FS.textSecondary)
+        }
+        .listRowBackground(FS.card)
+    }
+
+    @ViewBuilder
+    private var quotaSection: some View {
+        Section {
+            if let quota = app.quotaStatus {
+                LabeledContent("额度控制", value: quota.enabled ? "已开启" : "已关闭")
+                LabeledContent(
+                    "生效额度",
+                    value: "\(fmtCNY(quota.quotaCny, digits: 4))（\(quota.customQuotaCny == nil ? "默认" : "自定义")）"
+                )
+                LabeledContent("已用额度", value: fmtCNY(quota.usedCny, digits: 4))
+                LabeledContent("剩余额度", value: fmtCNY(quota.remainingCny, digits: 4))
+                LabeledContent(
+                    "计价单价",
+                    value: "输入 \(fmtCNY(quota.inputPriceCnyPerMillion)) / 输出 \(fmtCNY(quota.outputPriceCnyPerMillion)) 每百万 Token"
+                )
+                if quota.isExceeded {
+                    WarningBanner(message: app.quotaBlockedMessage ?? "AI 批改额度已用完，请联系管理员调整额度或关闭额度限制。")
+                }
+            } else {
+                Text("登录并连接服务器后可查看人民币额度；本地直连批改的 Token 用量会在同步到服务器后计费并计入额度。")
+                    .font(.footnote)
+                    .foregroundStyle(FS.textSecondary)
+                    .lineSpacing(2)
+            }
+            Button("刷新额度") {
+                Task { await app.refreshQuotaStatus() }
+            }
+            .disabled(!app.isOnline)
+        } header: {
+            Text("AI 批改额度（人民币）")
+        } footer: {
+            Text("额度由学校后台统一开关并按人民币计价；额度用完后无法发起新的 AI 批改。服务端批改实时扣减，直连 / 离线批改在同步到服务器后按 Token 用量扣减。直连模式使用本机配置的 API Key，但为了与后台额度一致，App 会缓存最近一次获取的额度状态并在本地提前拦截。")
                 .foregroundStyle(FS.textSecondary)
         }
         .listRowBackground(FS.card)

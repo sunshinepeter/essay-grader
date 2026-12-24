@@ -8,7 +8,6 @@ private struct StudentSubmissionGroup: Identifiable {
     let studentName: String
     let studentNo: String
     let latest: Submission?
-    let older: [Submission]
     var id: String { studentKey }
 
     var displayName: String {
@@ -19,6 +18,34 @@ private struct StudentSubmissionGroup: Identifiable {
     }
 
     var hasSubmission: Bool { latest != nil }
+}
+
+private struct BatchSummary {
+    enum Kind {
+        case success
+        case warning
+        case error
+    }
+
+    let kind: Kind
+    let message: String
+}
+
+private enum BatchStop {
+    case cancelled(String)
+    case blocked(String)
+
+    var message: String {
+        switch self {
+        case .cancelled(let message), .blocked(let message):
+            return message
+        }
+    }
+
+    var isCancelled: Bool {
+        if case .cancelled = self { return true }
+        return false
+    }
 }
 
 struct TaskDetailView: View {
@@ -35,10 +62,19 @@ struct TaskDetailView: View {
     @State private var errorMessage: String?
     @State private var busyMessage: String?
     @State private var showAdd = false
+    @State private var addPreselectedStudentId: Int?
     @State private var shareItem: ShareItem?
-    @State private var historyGroup: StudentSubmissionGroup?
     @State private var pendingDeleteSubmission: Submission?
     @State private var showDeleteTaskConfirm = false
+    @State private var batchRunning = false
+    @State private var batchUsesServer = true
+    @State private var batchTotal = 0
+    @State private var batchProcessed = 0
+    @State private var batchSucceeded = 0
+    @State private var batchProgressText: String?
+    @State private var batchCancelRequested = false
+    @State private var batchTask: Task<Void, Never>?
+    @State private var batchSummary: BatchSummary?
 
     init(task: EssayTask, onDeleted: (() -> Void)? = nil) {
         self.taskId = task.id
@@ -54,14 +90,17 @@ struct TaskDetailView: View {
 
     /// One folder per student in the roster (even without any submission), plus any submissions from students no longer in the roster.
     private var studentGroups: [StudentSubmissionGroup] {
-        let sorted = submissions.sorted { $0.id > $1.id }
+        let sorted = submissions.sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.id > rhs.id
+        }
         var uniqueNames: [String: Int] = [:]
         var nameCounts: [String: Int] = [:]
         for s in students where !s.name.isEmpty {
             nameCounts[s.name, default: 0] += 1
             uniqueNames[s.name] = s.id
         }
-        var allByKey: [String: [Submission]] = [:]
+        var latestByKey: [String: Submission] = [:]
         for sub in sorted {
             let key: String
             if sub.studentId > 0 {
@@ -71,36 +110,109 @@ struct TaskDetailView: View {
             } else {
                 key = "name-\(sub.studentName)"
             }
-            allByKey[key, default: []].append(sub)
+            if latestByKey[key] == nil { latestByKey[key] = sub }
         }
         var groups: [StudentSubmissionGroup] = []
         var seen = Set<String>()
         for s in students {
             let key = "id-\(s.id)"
             seen.insert(key)
-            let list = allByKey[key] ?? []
             groups.append(StudentSubmissionGroup(
                 studentKey: key,
                 studentId: s.id,
                 studentName: s.name,
                 studentNo: s.studentNo,
-                latest: list.first,
-                older: list.isEmpty ? [] : Array(list.dropFirst())
+                latest: latestByKey[key]
             ))
         }
-        let extraKeys = allByKey.keys.filter { !seen.contains($0) }.sorted()
+        let extraKeys = latestByKey.keys.filter { !seen.contains($0) }.sorted()
         for key in extraKeys {
-            guard let list = allByKey[key], let latest = list.first else { continue }
+            guard let latest = latestByKey[key] else { continue }
             groups.append(StudentSubmissionGroup(
                 studentKey: key,
                 studentId: latest.studentId,
                 studentName: latest.studentName,
                 studentNo: latest.studentNo,
-                latest: latest,
-                older: Array(list.dropFirst())
+                latest: latest
             ))
         }
         return groups
+    }
+
+    private var latestSubmittedSubmissions: [Submission] {
+        studentGroups.compactMap(\.latest)
+    }
+
+    private var latestCorrectedCount: Int {
+        latestSubmittedSubmissions.filter { $0.status == "corrected" }.count
+    }
+
+    private var latestReviewedCount: Int {
+        latestSubmittedSubmissions.filter { ["reviewed", "archived"].contains($0.status) }.count
+    }
+
+    private func batchIsCompleted(_ sub: Submission) -> Bool {
+        if ["corrected", "reviewed", "archived"].contains(sub.status) { return true }
+        if app.offline.localResult(submissionId: sub.id) != nil { return true }
+        return false
+    }
+
+    private var batchCandidates: [Submission] {
+        latestSubmittedSubmissions.filter { sub in
+            if sub.status == "correcting" { return false }
+            if batchIsCompleted(sub) { return false }
+            return !sub.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private var batchCompletedCount: Int {
+        latestSubmittedSubmissions.filter { batchIsCompleted($0) }.count
+    }
+
+    private var batchNoTextCount: Int {
+        latestSubmittedSubmissions.filter { sub in
+            sub.status != "correcting" && !batchIsCompleted(sub)
+                && sub.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.count
+    }
+
+    private var batchCorrectingCount: Int {
+        latestSubmittedSubmissions.filter { $0.status == "correcting" }.count
+    }
+
+    private var batchSubtitle: String {
+        let submitted = latestSubmittedSubmissions.count
+        if submitted == 0 {
+            return "上传学生作文后，可一次批改所有待批改作文；已批改的作文会自动跳过。"
+        }
+        let targets = batchCandidates.count
+        if targets == 0 {
+            if batchNoTextCount > 0 {
+                let skipped = batchCompletedCount > 0 ? "已批改 \(batchCompletedCount) 篇将跳过；" : ""
+                return "\(skipped)\(batchNoTextCount) 篇作文暂无文本，请先录入或识别文字。"
+            }
+            if batchCorrectingCount > 0 {
+                return "\(batchCorrectingCount) 篇正在批改中，其余 \(batchCompletedCount) 篇已批改，不会重复批改。"
+            }
+            return "已提交的 \(submitted) 篇作文均已批改，不会重复批改。"
+        }
+        var parts = ["待批改 \(targets) 篇"]
+        if batchCompletedCount > 0 { parts.append("已批改 \(batchCompletedCount) 篇将自动跳过") }
+        if batchCorrectingCount > 0 { parts.append("\(batchCorrectingCount) 篇正在批改中") }
+        if batchNoTextCount > 0 { parts.append("\(batchNoTextCount) 篇暂无文本") }
+        return parts.joined(separator: "，") + "。"
+    }
+
+    private var batchButtonTitle: String {
+        if batchRunning {
+            return "正在批改 \(batchProcessed)/\(batchTotal)…"
+        }
+        if batchCandidates.isEmpty {
+            if latestSubmittedSubmissions.isEmpty { return "一键批改" }
+            if batchNoTextCount > 0 || batchCorrectingCount > 0 { return "暂无可批改作文" }
+            return "全部作文已批改"
+        }
+        return "一键批改（\(batchCandidates.count) 篇）"
     }
 
     var body: some View {
@@ -132,14 +244,29 @@ struct TaskDetailView: View {
                 busyOverlay(busyMessage)
             }
         }
+        .overlay {
+            if batchRunning {
+                batchOverlay
+            }
+        }
         .navigationTitle(task.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    exportCSV()
+                Menu {
+                    Button {
+                        exportEssaysPDF()
+                    } label: {
+                        Label("分享所有学生作文 PDF", systemImage: "doc.richtext")
+                    }
+                    .disabled(latestSubmittedSubmissions.isEmpty)
+                    Button {
+                        exportCSV()
+                    } label: {
+                        Label("导出成绩 CSV", systemImage: "tablecells")
+                    }
                 } label: {
-                    Label("导出成绩 CSV", systemImage: "tablecells")
+                    Label("导出与分享", systemImage: "square.and.arrow.up")
                 }
                 Button {
                     Task { await reload() }
@@ -147,6 +274,7 @@ struct TaskDetailView: View {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
                 Button {
+                    addPreselectedStudentId = nil
                     showAdd = true
                 } label: {
                     Label("添加作文", systemImage: "plus")
@@ -154,18 +282,16 @@ struct TaskDetailView: View {
             }
         }
         .sheet(isPresented: $showAdd) {
-            AddSubmissionSheet(task: task, students: students) {
+            AddSubmissionSheet(
+                task: task,
+                students: students,
+                initialStudentId: addPreselectedStudentId
+            ) {
                 Task { await reload() }
             }
         }
         .sheet(item: $shareItem) { item in
             ActivityView(items: [item.url])
-        }
-        .sheet(item: $historyGroup) { group in
-            StudentHistorySheet(group: group, task: task, rubricDims: rubricDims, local: !online) { sub in
-                historyGroup = nil
-                Task { await deleteSubmission(sub) }
-            }
         }
         .confirmationDialog(
             "删除提交",
@@ -180,7 +306,7 @@ struct TaskDetailView: View {
             }
             Button("取消", role: .cancel) {}
         } message: { sub in
-            Text("将删除该次提交的图片、批改结果与批注，且不可恢复。删除后该学生的上一篇提交会显示出来。")
+            Text("将删除该学生的本次提交的图片、批改结果与批注，且不可恢复。")
         }
         .confirmationDialog("删除任务", isPresented: $showDeleteTaskConfirm) {
             Button("删除「\(task.title)」", role: .destructive) {
@@ -191,6 +317,11 @@ struct TaskDetailView: View {
             Text("将同时删除该任务下的所有学生提交、图片与批改结果，且不可恢复。")
         }
         .task { await reload() }
+        .onDisappear {
+            if batchRunning {
+                cancelBatch()
+            }
+        }
     }
 
     private var taskInfoCard: some View {
@@ -212,12 +343,139 @@ struct TaskDetailView: View {
             }
             FeishuDivider()
             HStack(spacing: 8) {
-                statTile(title: "提交", value: "\(submissions.count)", color: FS.primary, icon: "doc.text.fill")
-                statTile(title: "待复核", value: "\(task.correctedCount)", color: FS.warning, icon: "clock.fill")
-                statTile(title: "已复核", value: "\(task.reviewedCount)", color: FS.success, icon: "checkmark.seal.fill")
+                statTile(title: "提交", value: "\(latestSubmittedSubmissions.count)", color: FS.primary, icon: "doc.text.fill")
+                statTile(title: "待复核", value: "\(latestCorrectedCount)", color: FS.warning, icon: "clock.fill")
+                statTile(title: "已复核", value: "\(latestReviewedCount)", color: FS.success, icon: "checkmark.seal.fill")
             }
+            FeishuDivider()
+            batchCorrectionPanel
         }
         .feishuCard()
+    }
+
+    private var batchCorrectionPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                FeishuIconBadge(icon: "wand.and.stars", color: FS.primary, size: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("一键批改全部作文")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(FS.textPrimary)
+                    Text(batchSubtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(FS.textSecondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            Button {
+                startBatchCorrection()
+            } label: {
+                HStack(spacing: 7) {
+                    if batchRunning {
+                        ProgressView()
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "sparkles")
+                    }
+                    Text(batchButtonTitle)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(FeishuPrimaryButtonStyle(height: 44, fontSize: 15, horizontalPadding: 12))
+            .disabled(batchRunning || batchCandidates.isEmpty)
+            if let batchSummary {
+                batchSummaryBanner(batchSummary)
+            }
+        }
+    }
+
+    private func batchSummaryBanner(_ summary: BatchSummary) -> some View {
+        let color: Color
+        let background: Color
+        let icon: String
+        switch summary.kind {
+        case .success:
+            color = FS.success
+            background = FS.successSoft
+            icon = "checkmark.circle.fill"
+        case .warning:
+            color = FS.warning
+            background = FS.warningSoft
+            icon = "exclamationmark.triangle.fill"
+        case .error:
+            color = FS.danger
+            background = FS.dangerSoft
+            icon = "xmark.octagon.fill"
+        }
+        return HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .padding(.top, 1)
+            Text(summary.message)
+                .font(.footnote)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(color)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var batchOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.28).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    FeishuIconBadge(icon: "wand.and.stars", color: FS.primary, size: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(batchCancelRequested ? "正在停止一键批改…" : "一键批改进行中")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(FS.textPrimary)
+                        Text(batchProgressText ?? "准备中…")
+                            .font(.footnote)
+                            .foregroundStyle(FS.textSecondary)
+                            .lineLimit(2)
+                    }
+                }
+                FeishuProgressBar(
+                    value: Double(batchProcessed),
+                    maxValue: Double(max(batchTotal, 1)),
+                    color: FS.primary,
+                    height: 8
+                )
+                HStack {
+                    Text("已完成 \(batchProcessed)/\(batchTotal)，成功 \(batchSucceeded) 篇")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(FS.textSecondary)
+                    Spacer()
+                    Button(batchCancelRequested ? "正在停止…" : "停止批改") {
+                        cancelBatch()
+                    }
+                    .buttonStyle(FeishuDangerButtonStyle(height: 34, fontSize: 13, horizontalPadding: 12))
+                    .disabled(batchCancelRequested)
+                }
+                Text(batchUsesServer
+                     ? "已批改的作文不会重复批改；停止后当前服务器任务仍会完成并保留结果。"
+                     : "已批改的作文不会重复批改；停止后当前正在生成的作文不会保存。")
+                    .font(.caption2)
+                    .foregroundStyle(FS.textTertiary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(18)
+            .frame(maxWidth: 340)
+            .background(FS.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(FS.border.opacity(0.8), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 20, y: 8)
+            .padding(.horizontal, 24)
+        }
     }
 
     private func statTile(title: String, value: String, color: Color, icon: String) -> some View {
@@ -241,7 +499,7 @@ struct TaskDetailView: View {
 
     private var studentSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FeishuSectionHeader(title: "学生作文", subtitle: "点击文件夹进入最新提交的批改页", count: "\(studentGroups.count) 人")
+            FeishuSectionHeader(title: "学生作文", subtitle: "点击文件夹进入批改页，点击灰色文件夹添加作文", count: "\(studentGroups.count) 人")
             if studentGroups.isEmpty {
                 VStack(spacing: 10) {
                     FeishuIconBadge(icon: "person.badge.plus", color: FS.primary, size: 44)
@@ -268,25 +526,24 @@ struct TaskDetailView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                if !group.older.isEmpty {
-                                    Button {
-                                        historyGroup = group
-                                    } label: {
-                                        Label("查看历史提交（\(group.older.count)）", systemImage: "clock.arrow.circlepath")
-                                    }
-                                }
                                 Button(role: .destructive) {
                                     pendingDeleteSubmission = latest
                                 } label: {
-                                    Label("删除最新提交", systemImage: "trash")
+                                    Label("删除提交", systemImage: "trash")
                                 }
                             }
                         } else {
-                            StudentFolderCell(group: group)
+                            Button {
+                                addPreselectedStudentId = group.studentId
+                                showAdd = true
+                            } label: {
+                                StudentFolderCell(group: group)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-                Text("每个文件夹是一位学生，点击进入最新一次提交的批改页；灰色文件夹表示尚未提交；长按文件夹可查看历史提交或删除提交。")
+                Text("每个文件夹是一位学生，仅保留最新一份提交；再次上传该学生的作文会覆盖上一次提交。灰色文件夹表示尚未提交，点击可直接为该学生添加作文；长按已提交文件夹可删除提交。")
                     .font(.system(size: 11))
                     .foregroundStyle(FS.textTertiary)
                     .lineSpacing(2)
@@ -321,6 +578,243 @@ struct TaskDetailView: View {
             .feishuCard(padding: 0)
         }
         .buttonStyle(.plain)
+    }
+
+    private func startBatchCorrection() {
+        guard !batchRunning else { return }
+        errorMessage = nil
+        batchSummary = nil
+        let targets = batchCandidates
+        let skipped = batchCompletedCount
+        guard !targets.isEmpty else { return }
+        let useServer = online
+        if !useServer {
+            guard app.allowsDirectLLM else {
+                batchSummary = BatchSummary(
+                    kind: .error,
+                    message: "当前为「仅服务端」连接模式：服务器不可达时仅支持录入与暂存草稿，请联网后批改，或在「设置 → 连接模式」切换为自动 / 仅直连。"
+                )
+                return
+            }
+            guard app.llmConfig.isConfigured else {
+                batchSummary = BatchSummary(
+                    kind: .error,
+                    message: "尚未配置直连大模型（Base URL / API Key / 模型名称），请先到「设置 → 直连大模型」完成配置。"
+                )
+                return
+            }
+            if let blocked = app.quotaBlockedMessage {
+                batchSummary = BatchSummary(kind: .error, message: blocked)
+                return
+            }
+        }
+        batchUsesServer = useServer
+        batchTotal = targets.count
+        batchProcessed = 0
+        batchSucceeded = 0
+        batchCancelRequested = false
+        batchProgressText = useServer ? "正在检查批改额度…" : "正在准备直连模型…"
+        batchRunning = true
+        batchTask = Task { @MainActor in
+            await runBatchCorrection(targets: targets, skipped: skipped, useServer: useServer)
+            batchProgressText = "正在刷新作文列表…"
+            await reload()
+            batchRunning = false
+            batchCancelRequested = false
+            batchTask = nil
+        }
+    }
+
+    private func cancelBatch() {
+        guard batchRunning, !batchCancelRequested else { return }
+        batchCancelRequested = true
+        batchProgressText = "正在停止，请稍候…"
+        batchTask?.cancel()
+    }
+
+    @MainActor
+    private func runBatchCorrection(targets: [Submission], skipped: Int, useServer: Bool) async {
+        var failures: [String] = []
+        var stop: BatchStop?
+        var succeeded = 0
+        var processed = 0
+
+        if useServer {
+            await app.refreshQuotaStatus()
+            if Task.isCancelled {
+                stop = .cancelled(batchCancelMessage(useServer: true))
+            } else if let blocked = app.quotaBlockedMessage {
+                stop = .blocked(blocked)
+            }
+        }
+
+        if stop == nil {
+            for (idx, target) in targets.enumerated() {
+                if Task.isCancelled {
+                    stop = .cancelled(batchCancelMessage(useServer: useServer))
+                    break
+                }
+                if let blocked = app.quotaBlockedMessage {
+                    stop = .blocked(blocked)
+                    break
+                }
+                let name = batchDisplayName(target)
+                batchProgressText = "正在批改 \(idx + 1)/\(targets.count)：\(name)"
+                do {
+                    if useServer {
+                        try await correctOneOnServer(target)
+                    } else {
+                        try await correctOneDirect(target)
+                    }
+                    succeeded += 1
+                    processed += 1
+                    batchSucceeded = succeeded
+                    batchProcessed = processed
+                } catch {
+                    if Task.isCancelled {
+                        stop = .cancelled(batchCancelMessage(useServer: useServer))
+                        break
+                    }
+                    if useServer, let apiErr = error as? APIError {
+                        if apiErr.statusCode == 402 {
+                            await app.refreshQuotaStatus()
+                            stop = .blocked(app.quotaBlockedMessage ?? apiErr.localizedDescription)
+                            break
+                        }
+                        if apiErr.statusCode == 401 {
+                            stop = .blocked(apiErr.localizedDescription)
+                            break
+                        }
+                        if apiErr.statusCode == -1 {
+                            failures.append("\(name)：\(error.localizedDescription)")
+                            processed += 1
+                            batchProcessed = processed
+                            stop = .blocked("网络连接异常，已停止剩余批改。")
+                            break
+                        }
+                    } else if !useServer, let llmErr = error as? DirectLLMError {
+                        var blockReason: String?
+                        switch llmErr {
+                        case .notConfigured, .invalidURL:
+                            blockReason = "直连模型配置异常，已停止剩余批改。"
+                        case .http(let code, _) where code == 401 || code == 403 || code == 429:
+                            blockReason = "直连模型鉴权或限流异常（HTTP \(code)），已停止剩余批改。"
+                        default:
+                            break
+                        }
+                        if let blockReason {
+                            failures.append("\(name)：\(error.localizedDescription)")
+                            processed += 1
+                            batchProcessed = processed
+                            stop = .blocked(blockReason)
+                            break
+                        }
+                    }
+                    failures.append("\(name)：\(error.localizedDescription)")
+                    processed += 1
+                    batchProcessed = processed
+                }
+            }
+        }
+
+        batchSummary = makeBatchSummary(
+            total: targets.count,
+            succeeded: succeeded,
+            failures: failures,
+            skipped: skipped,
+            stop: stop
+        )
+    }
+
+    private func correctOneOnServer(_ sub: Submission) async throws {
+        let job = try await app.api.startCorrection(submissionId: sub.id)
+        let finished = try await waitForBatchJob(jobId: job.id)
+        guard finished.status == "succeeded" else {
+            let reason = (finished.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            throw APIError(statusCode: 0, message: reason.isEmpty ? "服务器批改失败" : "批改失败：\(reason)")
+        }
+        let res = try await app.api.getResult(submissionId: sub.id)
+        app.offline.cacheResult(submissionId: sub.id, res)
+        await app.refreshQuotaStatus()
+    }
+
+    private func waitForBatchJob(jobId: Int) async throws -> JobStatus {
+        let maxAttempts = 600
+        for attempt in 0..<maxAttempts {
+            if Task.isCancelled { throw CancellationError() }
+            let delay: UInt64 = attempt == 0 ? 350_000_000 : 1_200_000_000
+            try? await Task.sleep(nanoseconds: delay)
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let job = try await app.api.getJob(jobId: jobId)
+                if job.status == "succeeded" || job.status == "failed" {
+                    return job
+                }
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                if let apiErr = error as? APIError,
+                   apiErr.statusCode == 401 || apiErr.statusCode == 404 {
+                    throw error
+                }
+            }
+        }
+        throw APIError(statusCode: 0, message: "批改任务超时，请稍后重试")
+    }
+
+    private func correctOneDirect(_ sub: Submission) async throws {
+        try await DirectCorrectionRunner(app: app).correct(
+            submission: sub,
+            taskId: taskId,
+            taskTitle: task.title,
+            taskGrade: task.grade,
+            taskGenre: task.genre,
+            wordLimit: task.wordLimit,
+            dimensions: rubricDims
+        )
+    }
+
+    private func batchDisplayName(_ sub: Submission) -> String {
+        if !sub.studentName.isEmpty { return sub.studentName }
+        if !sub.studentNo.isEmpty { return sub.studentNo }
+        return "未命名学生"
+    }
+
+    private func batchCancelMessage(useServer: Bool) -> String {
+        useServer
+            ? "已停止一键批改；已提交到服务器的当前作文仍会继续完成并保留结果。"
+            : "已停止一键批改；未完成的作文不会保存。"
+    }
+
+    private func makeBatchSummary(
+        total: Int,
+        succeeded: Int,
+        failures: [String],
+        skipped: Int,
+        stop: BatchStop?
+    ) -> BatchSummary {
+        let failed = failures.count
+        var parts = ["本次成功批改 \(succeeded) 篇"]
+        if skipped > 0 { parts.append("自动跳过已批改 \(skipped) 篇") }
+        if failed > 0 { parts.append("失败 \(failed) 篇") }
+        let remaining = max(0, total - succeeded - failed)
+        if remaining > 0 { parts.append("未批改 \(remaining) 篇") }
+        var lines = [parts.joined(separator: "，") + "。"]
+        if let stop {
+            lines.append(stop.message)
+        }
+        if !failures.isEmpty {
+            let shown = failures.prefix(3).joined(separator: "；")
+            lines.append("失败明细：\(shown)\(failures.count > 3 ? " 等 \(failures.count) 篇" : "")")
+        }
+        let kind: BatchSummary.Kind
+        if failed == 0 && stop == nil {
+            kind = .success
+        } else if succeeded == 0 && (failed > 0 || (stop?.isCancelled == false)) {
+            kind = .error
+        } else {
+            kind = .warning
+        }
+        return BatchSummary(kind: kind, message: lines.joined(separator: "\n"))
     }
 
     private func busyOverlay(_ message: String) -> some View {
@@ -446,12 +940,77 @@ struct TaskDetailView: View {
         dismiss()
     }
 
+    private var safeTaskTitle: String {
+        task.title
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+    }
+
+    private func exportEssaysPDF() {
+        let targets = latestSubmittedSubmissions
+        guard !targets.isEmpty else {
+            errorMessage = "还没有可分享的学生作文"
+            return
+        }
+        Task {
+            busyMessage = "正在生成 PDF…"
+            errorMessage = nil
+            defer { busyMessage = nil }
+            var results: [Int: CorrectionResult] = [:]
+            if online, let list = try? await app.api.listTaskResults(taskId: taskId) {
+                for item in list {
+                    results[item.submissionId] = item
+                    app.offline.cacheResult(submissionId: item.submissionId, item)
+                }
+            }
+            for sub in targets where results[sub.id] == nil {
+                if let cached = app.offline.localResult(submissionId: sub.id) {
+                    results[sub.id] = cached
+                }
+            }
+            let reports = targets.map { sub -> LocalPDF.ReportData in
+                let result = results[sub.id]
+                let statusLabel: String
+                if let result {
+                    statusLabel = result.isReviewed ? "已复核" : "AI 初评（待复核）"
+                } else {
+                    statusLabel = sub.statusLabel
+                }
+                return LocalPDF.makeReportData(
+                    taskTitle: task.title,
+                    grade: task.grade,
+                    genre: task.genre,
+                    studentName: sub.studentName,
+                    studentNo: sub.studentNo,
+                    statusLabel: statusLabel,
+                    model: result?.model ?? "",
+                    dims: rubricDims,
+                    content: result?.currentContent,
+                    annotations: result?.annotations ?? [],
+                    essayText: sub.displayText,
+                    essayFromOCR: sub.isOCRText
+                )
+            }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("作文-\(safeTaskTitle).pdf")
+            do {
+                let data = await Task.detached(priority: .userInitiated) {
+                    LocalPDF.renderReports(reports)
+                }.value
+                try data.write(to: url, options: .atomic)
+                shareItem = ShareItem(url: url)
+            } catch {
+                errorMessage = "生成 PDF 失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
     private func exportCSV() {
         Task {
             busyMessage = "正在生成 CSV…"
             errorMessage = nil
             defer { busyMessage = nil }
-            let safeTitle = task.title.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+            let safeTitle = safeTaskTitle
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("成绩-\(safeTitle).csv")
             do {
                 if online {
@@ -503,25 +1062,14 @@ private struct StudentFolderCell: View {
 
     var body: some View {
         VStack(spacing: 7) {
-            ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(group.hasSubmission ? folderColor.opacity(0.12) : FS.fill)
-                    .frame(width: 44, height: 44)
-                    .overlay(
-                        Image(systemName: group.hasSubmission ? "folder.fill" : "folder")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(group.hasSubmission ? folderColor : FS.gray)
-                    )
-                if !group.older.isEmpty {
-                    Text("\(group.older.count + 1)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(FS.primary, in: Capsule())
-                        .offset(x: 6, y: -5)
-                }
-            }
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(group.hasSubmission ? folderColor.opacity(0.12) : FS.fill)
+                .frame(width: 44, height: 44)
+                .overlay(
+                    Image(systemName: group.hasSubmission ? "folder.fill" : "folder")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(group.hasSubmission ? folderColor : FS.gray)
+                )
             Text(group.displayName)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(group.hasSubmission ? FS.textPrimary : FS.textSecondary)
@@ -548,97 +1096,6 @@ private struct StudentFolderCell: View {
     }
 }
 
-private struct StudentHistorySheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let group: StudentSubmissionGroup
-    let task: EssayTask
-    let rubricDims: [RubricDimension]
-    let local: Bool
-    let onDelete: (Submission) -> Void
-
-    @State private var pendingDelete: Submission?
-
-    private var displayName: String {
-        let name = group.displayName
-        return name.isEmpty || name == "未命名" ? "提交历史" : "\(name) · 提交历史"
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("最新提交") {
-                    if let latest = group.latest {
-                        NavigationLink {
-                            ReviewWorkspaceView(submission: latest, task: task, rubricDimensions: rubricDims, local: local)
-                        } label: {
-                            HStack(alignment: .top, spacing: 8) {
-                                Text("最新")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(FS.primary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(FS.primarySoft, in: Capsule())
-                                SubmissionRow(sub: latest)
-                            }
-                        }
-                    } else {
-                        Text("未提交")
-                            .foregroundStyle(FS.textSecondary)
-                    }
-                }
-                .listRowBackground(FS.card)
-                Section("历史提交（\(group.older.count)）") {
-                    if group.older.isEmpty {
-                        Text("没有历史提交")
-                            .foregroundStyle(FS.textSecondary)
-                    }
-                    ForEach(group.older) { old in
-                        NavigationLink {
-                            ReviewWorkspaceView(submission: old, task: task, rubricDimensions: rubricDims, local: local)
-                        } label: {
-                            SubmissionRow(sub: old)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                pendingDelete = old
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-                .listRowBackground(FS.card)
-            }
-            .feishuFormStyle()
-            .listSectionSpacing(14)
-            .navigationTitle(displayName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .confirmationDialog(
-                "删除提交",
-                isPresented: Binding(
-                    get: { pendingDelete != nil },
-                    set: { if !$0 { pendingDelete = nil } }
-                ),
-                presenting: pendingDelete
-            ) { sub in
-                Button("删除该历史提交", role: .destructive) {
-                    onDelete(sub)
-                    dismiss()
-                }
-                Button("取消", role: .cancel) {}
-            } message: { sub in
-                Text("将删除该次提交的图片、批改结果与批注，且不可恢复。")
-            }
-        }
-    }
-}
-
 private enum AddSubmissionMode: String, CaseIterable, Identifiable {
     case single
     case batch
@@ -654,24 +1111,44 @@ private struct BatchPhoto: Identifiable {
     let text: String
 }
 
+private struct SinglePagePhoto: Identifiable {
+    let id = UUID()
+    let data: Data
+    let image: UIImage
+    let text: String
+}
+
 struct AddSubmissionSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
 
     let task: EssayTask
     let students: [Student]
+    let initialStudentId: Int?
     let onCreated: () -> Void
+
+    init(
+        task: EssayTask,
+        students: [Student],
+        initialStudentId: Int? = nil,
+        onCreated: @escaping () -> Void
+    ) {
+        self.task = task
+        self.students = students
+        self.initialStudentId = initialStudentId
+        self.onCreated = onCreated
+        _selectedStudentId = State(initialValue: initialStudentId)
+    }
 
     @State private var mode: AddSubmissionMode = .single
 
     @State private var selectedStudentId: Int?
     @State private var text = ""
-    @State private var pickerItem: PhotosPickerItem?
-    @State private var imageData: Data?
-    @State private var previewImage: UIImage?
+    @State private var singlePickerItems: [PhotosPickerItem] = []
+    @State private var singlePhotos: [SinglePagePhoto] = []
     @State private var singleRecognizing = false
     @State private var singleOCRNote: String?
-    @State private var lastLocalOCRText: String?
+    @State private var singleAutoOCRText = ""
 
     @State private var batchPickerItems: [PhotosPickerItem] = []
     @State private var batchPhotos: [BatchPhoto] = []
@@ -738,9 +1215,10 @@ struct AddSubmissionSheet: View {
             .onChange(of: mode) { _, _ in
                 errorMsg = nil
             }
-            .onChange(of: pickerItem) { _, newItem in
-                guard let newItem else { return }
-                Task { await loadSinglePhoto(newItem) }
+            .onChange(of: singlePickerItems) { _, items in
+                guard !items.isEmpty else { return }
+                singlePickerItems = []
+                Task { await loadSinglePhotos(items) }
             }
             .onChange(of: batchPickerItems) { _, items in
                 errorMsg = nil
@@ -768,38 +1246,85 @@ struct AddSubmissionSheet: View {
 
     private var busyText: String {
         if mode == .batch { return "正在上传并匹配（共 \(batchPhotos.count) 张）…" }
-        return imageData != nil ? "上传中…" : "保存中…"
+        if singlePhotos.count > 1 { return "正在上传 \(singlePhotos.count) 页作文…" }
+        return singlePhotos.isEmpty ? "保存中…" : "上传中…"
     }
 
     @MainActor
-    private func loadSinglePhoto(_ item: PhotosPickerItem) async {
+    private func loadSinglePhotos(_ items: [PhotosPickerItem]) async {
         errorMsg = nil
-        singleOCRNote = nil
         singleRecognizing = true
+        singleOCRNote = items.count > 1 ? "正在读取 \(items.count) 张照片…" : nil
         defer { singleRecognizing = false }
-        guard let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) else {
+        var loaded: [(Data, UIImage)] = []
+        var failed = 0
+        for item in items {
+            if let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) {
+                let jpeg = img.resized(maxDimension: 1600).jpegData(compressionQuality: 0.8) ?? data
+                if let preview = UIImage(data: jpeg) {
+                    loaded.append((jpeg, preview))
+                } else {
+                    failed += 1
+                }
+            } else {
+                failed += 1
+            }
+        }
+        guard !loaded.isEmpty else {
+            singleOCRNote = nil
             errorMsg = "读取照片失败，请重新选择。"
             return
         }
-        let jpeg = img.resized(maxDimension: 1600).jpegData(compressionQuality: 0.8) ?? data
-        imageData = jpeg
-        previewImage = UIImage(data: jpeg)
-        do {
-            let recognized = try await LocalOCR.recognize(img).trimmingCharacters(in: .whitespacesAndNewlines)
-            if recognized.isEmpty {
-                errorMsg = "本地未识别到文字，请重拍清晰照片或直接手动输入。"
+        let remaining = max(0, 20 - singlePhotos.count)
+        let accepted = Array(loaded.prefix(remaining))
+        if loaded.count > remaining {
+            errorMsg = "一份作文最多保存 20 页照片，超出部分未添加。"
+        } else if failed > 0 {
+            errorMsg = "有 \(failed) 张照片读取失败，已跳过。"
+        }
+        var newPhotos: [SinglePagePhoto] = []
+        for (idx, pair) in accepted.enumerated() {
+            guard !Task.isCancelled else { return }
+            singleOCRNote = "正在本机识别文字 \(idx + 1)/\(accepted.count)…"
+            let recognized = ((try? await LocalOCR.recognize(pair.1)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            newPhotos.append(SinglePagePhoto(data: pair.0, image: pair.1, text: recognized))
+        }
+        let oldAuto = singleAutoOCRText
+        let current = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let addedAuto = newPhotos.map { $0.text }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        singlePhotos.append(contentsOf: newPhotos)
+        let allAuto = singlePhotos.map { $0.text }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if current.isEmpty || current == oldAuto {
+            if allAuto.isEmpty {
+                singleOCRNote = "照片未识别到文字，请重拍清晰照片或直接手动输入。"
             } else {
-                let current = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if current.isEmpty || current == lastLocalOCRText {
-                    text = recognized
-                    lastLocalOCRText = recognized
-                    singleOCRNote = "已在本机识别出文字并填入上方文本框（不消耗 token），可自行修改。"
-                } else {
-                    singleOCRNote = "已在本机识别出文字；表单里已有你手动填写的内容，未覆盖。"
-                }
+                text = allAuto
+                singleOCRNote = "已在本机识别 \(singlePhotos.count) 页文字并按顺序填入文本框（不消耗 token），可自行修改。"
             }
-        } catch {
-            errorMsg = "本地识别失败：\(error.localizedDescription)"
+        } else if !addedAuto.isEmpty {
+            text = current + "\n\n" + addedAuto
+            singleOCRNote = "已将新照片识别文字追加到文本框末尾（不消耗 token），可自行修改。"
+        } else {
+            singleOCRNote = "新照片未识别到文字；文本框已保留手动填写的内容。"
+        }
+        singleAutoOCRText = allAuto
+    }
+
+    private func removeSinglePhoto(_ photo: SinglePagePhoto) {
+        let oldAuto = singleAutoOCRText
+        let current = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wasUnedited = !oldAuto.isEmpty && current == oldAuto
+        singlePhotos.removeAll { $0.id == photo.id }
+        let newAuto = singlePhotos.map { $0.text }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        singleAutoOCRText = newAuto
+        errorMsg = nil
+        if wasUnedited && !newAuto.isEmpty {
+            text = newAuto
+            singleOCRNote = "已移除该页并按剩余照片更新识别文字。"
+        } else if singlePhotos.isEmpty {
+            singleOCRNote = "已移除全部照片；文本框内容保留，可继续编辑。"
+        } else {
+            singleOCRNote = "已移除该页；文本框内容保持不变，如有重复可手动删改。"
         }
     }
 
@@ -831,19 +1356,53 @@ struct AddSubmissionSheet: View {
         } header: {
             Text("作文文本")
         } footer: {
-            Text("可以直接录入电子文本；如果是手写作文，可选择下方照片，由手机本地离线识别文字，不消耗大模型 token。多张照片请切换到「批量拍照」。")
+            Text("可以直接录入电子文本；如果是一篇多页手写作文，可在下方一次选择或继续添加多页照片，由手机本地逐页识别并按顺序拼合文本（不消耗大模型 token）。同一学生再次保存会覆盖上一次提交，只保留最新一份；批量录入多名学生请切换到「批量拍照」。")
         }
-        Section("手写拍照（可选）") {
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Label(imageData == nil ? "选择手写作文照片" : "重新选择照片", systemImage: "photo.on.rectangle")
+        Section("手写拍照（可选，支持多页）") {
+            PhotosPicker(selection: $singlePickerItems, maxSelectionCount: 10, matching: .images) {
+                Label(singlePhotos.isEmpty ? "选择多页作文照片（可多选）" : "继续添加照片", systemImage: "photo.on.rectangle.angled")
             }
-            .disabled(busy || singleRecognizing)
-            if let previewImage {
-                Image(uiImage: previewImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxHeight: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            .disabled(busy || singleRecognizing || singlePhotos.count >= 20)
+            if !singlePhotos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(singlePhotos.enumerated()), id: \.element.id) { idx, photo in
+                            ZStack(alignment: .topTrailing) {
+                                Image(uiImage: photo.image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 82, height: 82)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(alignment: .bottomLeading) {
+                                        Text("第 \(idx + 1) 页")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(.black.opacity(0.55), in: Capsule())
+                                            .padding(4)
+                                    }
+                                Button {
+                                    removeSinglePhoto(photo)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 18))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, .black.opacity(0.65))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(busy || singleRecognizing)
+                                .offset(x: 4, y: -4)
+                            }
+                            .padding(.top, 4)
+                            .padding(.trailing, 4)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Text("已选 \(singlePhotos.count) 页，按页码顺序识别与拼合文本；保存时会一并上传全部图片。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if singleRecognizing {
                 HStack(spacing: 8) {
@@ -853,11 +1412,6 @@ struct AddSubmissionSheet: View {
             }
             if let singleOCRNote {
                 Text(singleOCRNote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if imageData != nil {
-                Text("已选择照片：保存时只上传图片，文字已在手机本地识别（不消耗 token）。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -909,12 +1463,12 @@ struct AddSubmissionSheet: View {
         } header: {
             Text("批量拍照（一次最多 30 张）")
         } footer: {
-            Text("每张照片视为一篇（或一页）手写作文：在手机本地逐张识别文字与姓名（不消耗大模型 token），并按本班学生名单自动匹配。同一学生的多张照片会合并为一份多页作文；未匹配到学生的照片会列出原因，可切回「单篇录入」手动指定学生上传。")
+            Text("每张照片视为一篇（或一页）手写作文：在手机本地逐张识别文字与姓名（不消耗大模型 token），并按本班学生名单自动匹配。同一批次里同一学生的多张照片会合并为一份多页作文；同一学生已有提交时，本次上传会覆盖上一次提交，只保留最新一份；未匹配到学生的照片会列出原因，可切回「单篇录入」手动指定学生上传。")
         }
 
         if let batchResult {
             Section {
-                Text("共 \(batchResult.total) 张：匹配 \(batchResult.matched) 张（新建 \(batchResult.created) 份作文），未匹配 \(batchResult.unmatched) 张")
+                Text(batchSummaryText(batchResult))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 ForEach(Array(batchResult.items.enumerated()), id: \.offset) { idx, item in
@@ -955,7 +1509,7 @@ struct AddSubmissionSheet: View {
                     Spacer(minLength: 0)
                     StatusChip(text: batchStatusLabel(item.status), color: color)
                 }
-                if item.status == "created" || item.status == "appended" {
+                if item.status == "created" || item.status == "replaced" || item.status == "appended" {
                     Text(batchMatchedDetail(item))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -969,9 +1523,26 @@ struct AddSubmissionSheet: View {
         .padding(.vertical, 2)
     }
 
+    private func batchSummaryText(_ result: BatchSubmissionResult) -> String {
+        let replaced = result.replacedCount
+        let createdNew = max(0, result.created - replaced)
+        var parts = ["新建 \(createdNew) 份作文"]
+        if replaced > 0 {
+            parts.append("覆盖 \(replaced) 份旧提交")
+        }
+        return "共 \(result.total) 张：匹配 \(result.matched) 张（\(parts.joined(separator: "，"))），未匹配 \(result.unmatched) 张"
+    }
+
     private func batchMatchedDetail(_ item: BatchSubmissionItem) -> String {
         var parts: [String] = []
-        parts.append(item.status == "created" ? "已按姓名匹配并新建作文" : "已按姓名匹配，追加为同名学生作文的新一页")
+        switch item.status {
+        case "created":
+            parts.append("已按姓名匹配并新建作文")
+        case "replaced":
+            parts.append("已按姓名匹配并覆盖该学生上一次提交")
+        default:
+            parts.append("已按姓名匹配，追加为同名学生作文的新一页")
+        }
         if !item.detectedName.isEmpty && item.detectedName != item.studentName {
             parts.append("识别姓名：\(item.detectedName)")
         }
@@ -984,6 +1555,7 @@ struct AddSubmissionSheet: View {
     private func batchStatusLabel(_ status: String) -> String {
         switch status {
         case "created": return "已匹配"
+        case "replaced": return "已覆盖"
         case "appended": return "已合并"
         case "unmatched": return "未匹配"
         default: return "失败"
@@ -992,7 +1564,7 @@ struct AddSubmissionSheet: View {
 
     private func batchStatusColor(_ status: String) -> Color {
         switch status {
-        case "created", "appended": return .green
+        case "created", "replaced", "appended": return .green
         case "unmatched": return .orange
         default: return .red
         }
@@ -1001,6 +1573,7 @@ struct AddSubmissionSheet: View {
     private func batchStatusIcon(_ status: String) -> String {
         switch status {
         case "created": return "checkmark.circle.fill"
+        case "replaced": return "arrow.triangle.2.circlepath.circle.fill"
         case "appended": return "plus.circle.fill"
         case "unmatched": return "questionmark.circle.fill"
         default: return "xmark.circle.fill"
@@ -1073,7 +1646,7 @@ struct AddSubmissionSheet: View {
                     )
                 }
                 batchResult = result
-                if result.created > 0 {
+                if result.created > 0 || result.replacedCount > 0 {
                     onCreated()
                 }
             } catch {
@@ -1164,6 +1737,7 @@ struct AddSubmissionSheet: View {
     private func startLocalBatch() {
         var items: [BatchSubmissionItem] = []
         var created = 0
+        var replaced = 0
         var matched = 0
         var unmatched = 0
         var batchSubs: [Int: Submission] = [:]
@@ -1201,7 +1775,12 @@ struct AddSubmissionSheet: View {
                     sub = existing
                 }
             } else {
-                status = "created"
+                let hadExisting = app.offline.cachedSubmissions(taskId: task.id).contains { old in
+                    if student.id != 0 && old.studentId == student.id { return true }
+                    guard !student.name.isEmpty, old.studentName == student.name else { return false }
+                    return student.studentNo.isEmpty || old.studentNo.isEmpty || old.studentNo == student.studentNo
+                }
+                status = hadExisting ? "replaced" : "created"
                 let newSub = app.offline.localCreateSubmission(
                     taskId: task.id, studentId: student.id,
                     studentName: student.name, studentNo: student.studentNo,
@@ -1211,6 +1790,7 @@ struct AddSubmissionSheet: View {
                     taskId: task.id, submissionId: newSub.id, imageData: photo.data, appendedText: nil
                 ) ?? newSub
                 created += 1
+                if hadExisting { replaced += 1 }
             }
             batchSubs[student.id] = sub
             matched += 1
@@ -1222,7 +1802,7 @@ struct AddSubmissionSheet: View {
                 submission: sub
             ))
         }
-        batchResult = BatchSubmissionResult(total: batchPhotos.count, matched: matched, created: created, unmatched: unmatched, items: items)
+        batchResult = BatchSubmissionResult(total: batchPhotos.count, matched: matched, created: created, replaced: replaced, unmatched: unmatched, items: items)
         if created > 0 {
             onCreated()
         }
@@ -1238,19 +1818,25 @@ struct AddSubmissionSheet: View {
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            errorMsg = imageData == nil ? "请填写作文文本或选择手写照片" : "照片还没有识别出文字，请手动填写或重新拍照"
+            errorMsg = singlePhotos.isEmpty ? "请填写作文文本或选择手写照片" : "照片还没有识别出文字，请手动填写或重新拍照"
             return
         }
+        let photos = singlePhotos
         busy = true
         Task {
             defer { busy = false }
             do {
                 if app.isOnline {
                     var sub = try await app.api.createSubmission(taskId: task.id, studentId: sid, text: trimmed)
-                    if let data = imageData {
-                        sub = try await app.api.uploadImage(submissionId: sub.id, filename: "essay-\(sub.id).jpg", data: data, mimeType: "image/jpeg")
+                    for (idx, photo) in photos.enumerated() {
+                        sub = try await app.api.uploadImage(
+                            submissionId: sub.id,
+                            filename: "essay-\(sub.id)-p\(idx + 1).jpg",
+                            data: photo.data,
+                            mimeType: "image/jpeg"
+                        )
                         let imageIdx = max(0, sub.imageKeys.count - 1)
-                        app.offline.cacheServerImage(submissionId: sub.id, index: imageIdx, data: data)
+                        app.offline.cacheServerImage(submissionId: sub.id, index: imageIdx, data: photo.data)
                     }
                 } else {
                     let student = students.first(where: { $0.id == sid })
@@ -1259,8 +1845,8 @@ struct AddSubmissionSheet: View {
                         studentName: student?.name ?? "", studentNo: student?.studentNo ?? "",
                         text: trimmed
                     )
-                    if let data = imageData {
-                        _ = app.offline.localAppendSubmissionImage(taskId: task.id, submissionId: sub.id, imageData: data, appendedText: nil)
+                    for photo in photos {
+                        _ = app.offline.localAppendSubmissionImage(taskId: task.id, submissionId: sub.id, imageData: photo.data, appendedText: nil)
                     }
                 }
                 onCreated()

@@ -21,7 +21,13 @@ SERVER_KEYS = (
     "refresh_token_days",
     "registration_require_approval",
 )
-EDITABLE_KEYS = LLM_KEYS + SERVER_KEYS
+QUOTA_KEYS = (
+    "quota_enabled",
+    "quota_default_cny",
+    "quota_input_price_cny_per_million",
+    "quota_output_price_cny_per_million",
+)
+EDITABLE_KEYS = LLM_KEYS + SERVER_KEYS + QUOTA_KEYS
 
 
 def get_value(db: Session, key: str) -> Any:

@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     # New self-registered accounts stay pending until an admin approves them.
     registration_require_approval: bool = True
 
+    # RMB token quota (admin-configurable at runtime through system_settings).
+    quota_enabled: bool = False
+    quota_default_cny: float = 10.0
+    quota_input_price_cny_per_million: float = 2.0
+    quota_output_price_cny_per_million: float = 8.0
+
     # Optional explicit path to a CJK-capable .ttf/.ttc font for PDF export
     pdf_font_path: str = ""
 

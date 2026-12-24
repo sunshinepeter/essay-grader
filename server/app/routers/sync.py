@@ -9,8 +9,10 @@ from ..deps import get_accessible_class, get_current_user
 from ..models import Annotation, CorrectionResult, EssayTask, Klass, Student, Submission, User, utcnow
 from ..schemas import SyncMapping, SyncRequest, SyncResponse, SyncSubmissionMapping
 from ..services.audit import log_audit
+from ..services.cleanup import clear_submission_images, delete_submission_data
+from ..services.quota import extract_token_counts, record_usage
 from .corrections import latest_result
-from .submissions import get_accessible_submission
+from .submissions import delete_student_task_submissions, get_accessible_submission
 from .tasks import get_accessible_task
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
@@ -194,18 +196,25 @@ def sync_local_workspace(
             clean_text = (raw_text or ocr_text or "").strip() or None
 
         sub: Optional[Submission] = None
+        local_overwrite = False
         if item.client_id > 0:
             sub = get_accessible_submission(item.client_id, db, user)
             if sub.task_id != task_id:
                 sub.task_id = task_id
             sub.student_id = student_id
+            delete_student_task_submissions(db, task_id, student_id, exclude_id=sub.id)
         else:
-            sub = (
+            matches = (
                 db.query(Submission)
                 .filter(Submission.task_id == task_id, Submission.student_id == student_id)
                 .order_by(Submission.id.desc())
-                .first()
+                .all()
             )
+            if matches:
+                sub = matches[0]
+                local_overwrite = True
+                for old in matches[1:]:
+                    delete_submission_data(db, old, preserve_quota_history=True)
 
         if sub is None:
             sub = Submission(
@@ -225,8 +234,18 @@ def sync_local_workspace(
             sub.raw_text = raw_text
             sub.ocr_text = ocr_text
             sub.clean_text = clean_text
+            if local_overwrite:
+                clear_submission_images(sub)
+                sub.image_keys = []
 
         existing_result = latest_result(sub.id, db)
+        if local_overwrite and item.result is None and existing_result is not None:
+            for old in db.query(Annotation).filter(Annotation.result_id == existing_result.id).all():
+                db.delete(old)
+            db.delete(existing_result)
+            db.flush()
+            existing_result = None
+        prev_usage = dict(existing_result.token_usage or {}) if existing_result is not None else {}
         if item.result is not None:
             res = item.result
             if existing_result is None:
@@ -252,7 +271,30 @@ def sync_local_workspace(
             if res.prompt_version:
                 result.prompt_version = res.prompt_version[:32]
             if res.token_usage:
-                result.token_usage = res.token_usage
+                incoming_counts = extract_token_counts(res.token_usage)
+                prev_counts = extract_token_counts(prev_usage)
+                billed_usage = dict(res.token_usage)
+                if prev_usage.get("quota_charged") and incoming_counts == prev_counts:
+                    # Retry of the same synced result: keep the original charge and do not bill twice.
+                    billed_usage["quota_charged"] = True
+                    billed_usage["cost_cny"] = prev_usage.get("cost_cny", billed_usage.get("cost_cny", 0.0))
+                    if prev_usage.get("billed_to") is not None:
+                        billed_usage["billed_to"] = prev_usage["billed_to"]
+                else:
+                    charge = record_usage(
+                        db,
+                        user.id,
+                        res.token_usage,
+                        source="local_sync",
+                        model=res.model or result.model,
+                        submission_id=sub.id,
+                        result_id=result.id,
+                    )
+                    if charge["charged"]:
+                        billed_usage["cost_cny"] = charge["cost_cny"]
+                        billed_usage["quota_charged"] = True
+                        billed_usage["billed_to"] = user.id
+                result.token_usage = billed_usage
             for old in db.query(Annotation).filter(Annotation.result_id == result.id).all():
                 db.delete(old)
             db.flush()

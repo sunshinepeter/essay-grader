@@ -19,12 +19,14 @@ from ..models import (
     EssayTask,
     Export,
     Klass,
+    QuotaUsage,
     RubricTemplate,
     School,
     Student,
     Submission,
     SystemSetting,
     User,
+    UserQuota,
 )
 from ..schemas import (
     AdminAuditOut,
@@ -34,12 +36,16 @@ from ..schemas import (
     AdminExportOut,
     AdminLlmConfigOut,
     AdminLlmConfigUpdate,
+    AdminQuotaConfigOut,
+    AdminQuotaConfigUpdate,
+    AdminQuotaUsageOut,
     AdminRubricOut,
     AdminServerConfigOut,
     AdminServerConfigUpdate,
     AdminSubmissionOut,
     AdminTaskOut,
     AdminUserOut,
+    AdminUserQuotaUpdate,
     AdminUserUpdate,
     StudentOut,
     UserCreate,
@@ -57,8 +63,15 @@ from ..services.cleanup import (
     delete_task_data,
     delete_user_data,
 )
+from ..services.quota import (
+    get_quota_config,
+    reset_user_usage,
+    set_user_quota,
+    status_for_user,
+)
 from ..services.system_config import (
     LLM_KEYS,
+    QUOTA_KEYS,
     SERVER_KEYS,
     get_value,
     set_values,
@@ -66,7 +79,7 @@ from ..services.system_config import (
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 LLM_PROVIDERS = ("mock", "openai", "openai_compatible")
 OCR_PROVIDERS = ("mock", "openai_vision", "vision")
 USER_ROLES = ("admin", "teacher")
@@ -121,6 +134,7 @@ def _latest_update(db: Session, keys) -> Optional[datetime]:
 
 def _user_out(user: User, db: Session) -> AdminUserOut:
     school = db.get(School, user.school_id)
+    quota = status_for_user(db, user)
     return AdminUserOut(
         id=user.id,
         school_id=user.school_id,
@@ -131,6 +145,10 @@ def _user_out(user: User, db: Session) -> AdminUserOut:
         status=user.status,
         created_at=user.created_at,
         class_count=db.query(Klass).filter(Klass.teacher_id == user.id).count(),
+        quota_cny=quota["custom_quota_cny"],
+        effective_quota_cny=quota["quota_cny"],
+        used_cny=quota["used_cny"],
+        remaining_cny=quota["remaining_cny"],
     )
 
 
@@ -284,6 +302,8 @@ def update_user(
             raise HTTPException(status_code=400, detail="请在个人设置中修改自己的密码")
     old_role = user.role
     old_status = user.status
+    old_quota_row = db.get(UserQuota, user.id)
+    old_quota = old_quota_row.quota_cny if old_quota_row is not None else None
     if body.name is not None:
         user.name = body.name.strip()
     if body.role is not None:
@@ -299,6 +319,11 @@ def update_user(
         detail["status"] = {"from": old_status, "to": body.status}
     if body.password is not None:
         detail["password_reset"] = True
+    if body.use_default_quota or "quota_cny" in body.model_fields_set:
+        new_quota = None if body.use_default_quota else body.quota_cny
+        set_user_quota(db, user.id, new_quota)
+        if old_quota != new_quota:
+            detail["quota_cny"] = {"from": old_quota, "to": new_quota}
     action = "admin.approve_user" if old_status == "pending" and user.status == "active" else "admin.update_user"
     log_audit(db, admin, action, target="user:{}".format(user.id), detail=detail)
     db.commit()
@@ -318,6 +343,46 @@ def delete_user(user_id: int, admin: User = Depends(require_admin), db: Session 
     log_audit(db, admin, "admin.delete_user", target="user:{}".format(login_name))
     db.commit()
     return {"deleted": True, "user_id": user_id}
+
+
+@router.put("/users/{user_id}/quota", response_model=AdminUserOut)
+def update_user_quota(
+    user_id: int,
+    body: AdminUserQuotaUpdate,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if "quota_cny" in body.model_fields_set:
+        row = db.get(UserQuota, user.id)
+        old_quota = row.quota_cny if row is not None else None
+        try:
+            set_user_quota(db, user.id, body.quota_cny)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        log_audit(
+            db,
+            admin,
+            "admin.update_user_quota",
+            target="user:{}".format(user.id),
+            detail={"quota_cny": {"from": old_quota, "to": body.quota_cny}},
+        )
+    if body.reset_used:
+        row = db.get(UserQuota, user.id)
+        old_used = float(row.used_cny or 0) if row is not None else 0.0
+        reset_user_usage(db, user.id)
+        log_audit(
+            db,
+            admin,
+            "admin.reset_user_quota_usage",
+            target="user:{}".format(user.id),
+            detail={"used_cny": {"from": old_used, "to": 0.0}},
+        )
+    db.commit()
+    db.refresh(user)
+    return _user_out(user, db)
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +411,7 @@ def overview(admin: User = Depends(require_admin), db: Session = Depends(get_db)
             "exports": db.query(Export).count(),
             "rubrics": db.query(RubricTemplate).count(),
             "audit_logs": db.query(AuditLog).count(),
+            "quota_usages": db.query(QuotaUsage).count(),
         },
         "storage": storage,
         "recent_audit": [a.model_dump(mode="json") for a in [_audit_out(log, db) for log in recent]],
@@ -803,3 +869,87 @@ def update_server_config(
     )
     db.commit()
     return _server_config_out(db)
+
+
+# ---------------------------------------------------------------------------
+# RMB token quota configuration
+# ---------------------------------------------------------------------------
+
+
+def _quota_config_out(db: Session) -> AdminQuotaConfigOut:
+    cfg = get_quota_config(db)
+    total_used = sum(float(row.used_cny or 0) for row in db.query(UserQuota).all())
+    return AdminQuotaConfigOut(
+        enabled=cfg["enabled"],
+        default_quota_cny=cfg["default_quota_cny"],
+        input_price_cny_per_million=cfg["input_price_cny_per_million"],
+        output_price_cny_per_million=cfg["output_price_cny_per_million"],
+        total_used_cny=round(total_used, 6),
+        updated_at=_latest_update(db, QUOTA_KEYS),
+    )
+
+
+@router.get("/config/quota", response_model=AdminQuotaConfigOut)
+def get_quota_config_api(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return _quota_config_out(db)
+
+
+@router.put("/config/quota", response_model=AdminQuotaConfigOut)
+def update_quota_config(
+    body: AdminQuotaConfigUpdate, admin: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    values: Dict[str, Any] = {
+        "quota_enabled": bool(body.enabled),
+        "quota_default_cny": float(body.default_quota_cny),
+        "quota_input_price_cny_per_million": float(body.input_price_cny_per_million),
+        "quota_output_price_cny_per_million": float(body.output_price_cny_per_million),
+    }
+    set_values(db, values)
+    log_audit(
+        db,
+        admin,
+        "admin.update_quota_config",
+        target="config:quota",
+        detail=values,
+    )
+    db.commit()
+    return _quota_config_out(db)
+
+
+@router.get("/quota/usages", response_model=List[AdminQuotaUsageOut])
+def list_quota_usages(
+    user_id: Optional[int] = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    query = db.query(QuotaUsage)
+    if user_id is not None:
+        query = query.filter(QuotaUsage.user_id == user_id)
+    rows = query.order_by(QuotaUsage.id.desc()).limit(limit).all()
+    users: Dict[int, User] = {}
+    out: List[AdminQuotaUsageOut] = []
+    for row in rows:
+        if row.user_id not in users:
+            owner = db.get(User, row.user_id)
+            if owner is not None:
+                users[row.user_id] = owner
+        owner = users.get(row.user_id)
+        out.append(
+            AdminQuotaUsageOut(
+                id=row.id,
+                user_id=row.user_id,
+                user_name=owner.name if owner else "已删除用户",
+                user_login=owner.login if owner else "",
+                submission_id=row.submission_id,
+                result_id=row.result_id,
+                source=row.source,
+                model=row.model,
+                prompt_tokens=row.prompt_tokens,
+                completion_tokens=row.completion_tokens,
+                total_tokens=row.total_tokens,
+                cost_cny=row.cost_cny,
+                created_at=row.created_at,
+            )
+        )
+    return out

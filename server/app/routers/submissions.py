@@ -45,6 +45,22 @@ def submission_out(sub: Submission, student: Optional[Student] = None) -> Submis
     return out
 
 
+def delete_student_task_submissions(
+    db: Session, task_id: int, student_id: int, exclude_id: Optional[int] = None
+) -> int:
+    query = db.query(Submission).filter(
+        Submission.task_id == task_id, Submission.student_id == student_id
+    )
+    if exclude_id is not None:
+        query = query.filter(Submission.id != exclude_id)
+    existing = query.all()
+    for old in existing:
+        delete_submission_data(db, old, preserve_quota_history=True)
+    if existing:
+        db.flush()
+    return len(existing)
+
+
 @router.post("/submissions", response_model=SubmissionOut, status_code=status.HTTP_201_CREATED)
 def create_submission(
     body: SubmissionCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)
@@ -66,7 +82,11 @@ def create_submission(
         status="pending",
     )
     db.add(sub)
-    log_audit(db, user, "submission.create", target="task:{}".format(task.id))
+    db.flush()
+    replaced = delete_student_task_submissions(db, task.id, student.id, exclude_id=sub.id)
+    log_audit(
+        db, user, "submission.create", target="task:{}".format(task.id), detail={"replaced": replaced}
+    )
     db.commit()
     db.refresh(sub)
     return submission_out(sub, student)
@@ -273,9 +293,12 @@ async def batch_upload_submissions(
             )
             db.add(sub)
             db.flush()
+            replaced = delete_student_task_submissions(db, task.id, student.id, exclude_id=sub.id)
             batch_submissions[student.id] = sub
-            item.status = "created"
+            item.status = "replaced" if replaced else "created"
             result.created += 1
+            if replaced:
+                result.replaced += 1
         else:
             item.status = "appended"
 
@@ -305,7 +328,12 @@ async def batch_upload_submissions(
             user,
             "submission.batch_upload",
             target="task:{}".format(task.id),
-            detail={"created": result.created, "matched": result.matched, "unmatched": result.unmatched},
+            detail={
+                "created": result.created,
+                "replaced": result.replaced,
+                "matched": result.matched,
+                "unmatched": result.unmatched,
+            },
         )
     db.commit()
     return result

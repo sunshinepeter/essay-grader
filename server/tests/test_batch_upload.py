@@ -124,3 +124,53 @@ def test_batch_upload_falls_back_to_filename(client, seed, teacher_headers, monk
     body = resp.json()
     assert body["matched"] == 1
     assert body["items"][0]["student_name"] == "李小红"
+
+
+def test_batch_upload_overwrites_previous_submission_for_same_student(client, seed, teacher_headers, monkeypatch):
+    monkeypatch.setattr(submissions_router, "get_ocr_provider", lambda: _ContentOCR())
+    task_id = _new_task(client, teacher_headers, seed["class_id"], "《我的暑假》覆盖上传")
+
+    first = client.post(
+        "/api/tasks/{}/submissions/batch".format(task_id),
+        headers=teacher_headers,
+        files=[("files", ("photo-1.png", io.BytesIO(_png("姓名：王小明\n第一次提交的作文。")), "image/png"))],
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["created"] == 1
+    assert first_body["replaced"] == 0
+    old_id = first_body["items"][0]["submission"]["id"]
+    old_key = first_body["items"][0]["submission"]["image_keys"][0]
+    old_path = os.path.join(os.environ["EG_STORAGE_DIR"], old_key)
+    assert os.path.exists(old_path)
+
+    second = client.post(
+        "/api/tasks/{}/submissions/batch".format(task_id),
+        headers=teacher_headers,
+        files=[
+            ("files", ("photo-1.png", io.BytesIO(_png("姓名：王小明\n第二次提交的第一页。")), "image/png")),
+            ("files", ("photo-2.png", io.BytesIO(_png("姓名：王小明\n第二次提交的第二页。")), "image/png")),
+        ],
+    )
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["matched"] == 2
+    assert body["created"] == 1
+    assert body["replaced"] == 1
+    assert [i["status"] for i in body["items"]] == ["replaced", "appended"]
+    new_id = body["items"][0]["submission"]["id"]
+    assert new_id != old_id
+    assert body["items"][1]["submission"]["id"] == new_id
+
+    assert client.get("/api/submissions/{}".format(old_id), headers=teacher_headers).status_code == 404
+    assert not os.path.exists(old_path)
+    subs = client.get("/api/tasks/{}/submissions".format(task_id), headers=teacher_headers).json()
+    assert len(subs) == 1
+    assert subs[0]["id"] == new_id
+    assert subs[0]["student_name"] == "王小明"
+    assert "第二次提交的第一页" in subs[0]["clean_text"]
+    assert "第二次提交的第二页" in subs[0]["clean_text"]
+    assert "第一次提交" not in subs[0]["clean_text"]
+    assert len(subs[0]["image_keys"]) == 2
+    for key in subs[0]["image_keys"]:
+        assert os.path.exists(os.path.join(os.environ["EG_STORAGE_DIR"], key))

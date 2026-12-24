@@ -1,4 +1,4 @@
-from typing import Dict
+from typing import Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -6,11 +6,13 @@ from sqlalchemy.orm import Session
 from ..ai.validation import validate_scores
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import Annotation, CorrectionJob, CorrectionResult, User, utcnow
+from ..models import Annotation, CorrectionJob, CorrectionResult, Submission, User, utcnow
 from ..schemas import AnnotationOut, CorrectionResultOut, JobOut, ReviewIn
 from ..services.audit import log_audit
 from ..services.jobs import runner
+from ..services.quota import ensure_quota_available
 from .submissions import get_accessible_submission, submission_out
+from .tasks import get_accessible_task
 
 router = APIRouter(prefix="/api", tags=["corrections"])
 
@@ -49,7 +51,8 @@ def start_correction(submission_id: int, user: User = Depends(get_current_user),
     )
     if active is not None:
         return active
-    job = CorrectionJob(submission_id=sub.id, job_type="correct", status="queued")
+    ensure_quota_available(db, user.id)
+    job = CorrectionJob(submission_id=sub.id, job_type="correct", status="queued", requested_by=user.id)
     db.add(job)
     log_audit(db, user, "submission.correct", target="submission:{}".format(sub.id))
     db.commit()
@@ -75,6 +78,43 @@ def get_result(submission_id: int, user: User = Depends(get_current_user), db: S
     if result is None:
         raise HTTPException(status_code=404, detail="No correction result yet")
     return result_out(result, db)
+
+
+@router.get("/tasks/{task_id}/results", response_model=List[CorrectionResultOut])
+def list_task_results(task_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    task = get_accessible_task(task_id, db, user)
+    sub_ids = [
+        row[0]
+        for row in db.query(Submission.id).filter(Submission.task_id == task.id).all()
+    ]
+    if not sub_ids:
+        return []
+    rows = (
+        db.query(CorrectionResult)
+        .filter(CorrectionResult.submission_id.in_(sub_ids))
+        .order_by(CorrectionResult.submission_id, CorrectionResult.version.desc())
+        .all()
+    )
+    latest: Dict[int, CorrectionResult] = {}
+    for row in rows:
+        latest.setdefault(row.submission_id, row)
+    if not latest:
+        return []
+    annotations = (
+        db.query(Annotation)
+        .filter(Annotation.result_id.in_([r.id for r in latest.values()]))
+        .order_by(Annotation.id)
+        .all()
+    )
+    by_result: Dict[int, List[AnnotationOut]] = {}
+    for ann in annotations:
+        by_result.setdefault(ann.result_id, []).append(AnnotationOut.model_validate(ann))
+    out: List[CorrectionResultOut] = []
+    for result in sorted(latest.values(), key=lambda r: r.submission_id):
+        item = CorrectionResultOut.model_validate(result)
+        item.annotations = by_result.get(result.id, [])
+        out.append(item)
+    return out
 
 
 @router.patch("/submissions/{submission_id}/review", response_model=CorrectionResultOut)

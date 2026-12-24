@@ -14,6 +14,18 @@ class UserOut(BaseModel):
     status: str = "active"
 
 
+class QuotaStatusOut(BaseModel):
+    enabled: bool = False
+    quota_cny: float = 0.0
+    custom_quota_cny: Optional[float] = None
+    default_quota_cny: float = 0.0
+    used_cny: float = 0.0
+    remaining_cny: float = 0.0
+    exceeded: bool = False
+    input_price_cny_per_million: float = 0.0
+    output_price_cny_per_million: float = 0.0
+
+
 class TokenOut(BaseModel):
     access_token: str
     refresh_token: str
@@ -168,7 +180,7 @@ class SubmissionOut(BaseModel):
 class BatchSubmissionItem(BaseModel):
     filename: str = ""
     detected_name: str = ""
-    status: str = "error"  # created | appended | unmatched | error
+    status: str = "error"  # created | replaced | appended | unmatched | error
     reason: str = ""
     student_id: Optional[int] = None
     student_name: str = ""
@@ -180,6 +192,7 @@ class BatchSubmissionResult(BaseModel):
     total: int = 0
     matched: int = 0
     created: int = 0
+    replaced: int = 0
     unmatched: int = 0
     items: List[BatchSubmissionItem] = []
 
@@ -365,6 +378,10 @@ class AdminUserOut(UserOut):
     created_at: datetime
     school_name: str = ""
     class_count: int = 0
+    quota_cny: Optional[float] = None
+    effective_quota_cny: float = 0.0
+    used_cny: float = 0.0
+    remaining_cny: float = 0.0
 
 
 class AdminUserUpdate(BaseModel):
@@ -372,6 +389,45 @@ class AdminUserUpdate(BaseModel):
     role: Optional[str] = None
     status: Optional[str] = None
     password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    quota_cny: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+    use_default_quota: bool = False
+
+
+class AdminUserQuotaUpdate(BaseModel):
+    quota_cny: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+    reset_used: bool = False
+
+
+class AdminQuotaConfigOut(BaseModel):
+    enabled: bool = False
+    default_quota_cny: float = 0.0
+    input_price_cny_per_million: float = 0.0
+    output_price_cny_per_million: float = 0.0
+    total_used_cny: float = 0.0
+    updated_at: Optional[datetime] = None
+
+
+class AdminQuotaConfigUpdate(BaseModel):
+    enabled: bool = False
+    default_quota_cny: float = Field(ge=0, le=1_000_000)
+    input_price_cny_per_million: float = Field(ge=0, le=100_000)
+    output_price_cny_per_million: float = Field(ge=0, le=100_000)
+
+
+class AdminQuotaUsageOut(BaseModel):
+    id: int
+    user_id: int
+    user_name: str = ""
+    user_login: str = ""
+    submission_id: Optional[int] = None
+    result_id: Optional[int] = None
+    source: str = "server"
+    model: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    cost_cny: float = 0.0
+    created_at: datetime
 
 
 class AdminClassOut(BaseModel):
