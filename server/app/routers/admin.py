@@ -79,7 +79,7 @@ from ..services.system_config import (
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 LLM_PROVIDERS = ("mock", "openai", "openai_compatible")
 OCR_PROVIDERS = ("mock", "openai_vision", "vision")
 USER_ROLES = ("admin", "teacher")

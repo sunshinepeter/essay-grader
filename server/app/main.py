@@ -18,7 +18,7 @@ ADMIN_UI_DIR = os.path.join(os.path.dirname(__file__), "admin_ui")
 def create_app() -> FastAPI:
     os.makedirs(os.path.join(settings.storage_dir, "exports"), exist_ok=True)
     os.makedirs(os.path.join(settings.storage_dir, "submissions"), exist_ok=True)
-    app = FastAPI(title=settings.app_name, version="0.3.0")
+    app = FastAPI(title=settings.app_name, version="0.4.0")
 
     @app.exception_handler(QuotaExceededError)
     async def quota_exceeded_handler(_request: Request, exc: QuotaExceededError):
