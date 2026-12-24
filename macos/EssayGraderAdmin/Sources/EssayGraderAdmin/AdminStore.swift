@@ -28,7 +28,7 @@ struct ConfirmRequest: Identifiable {
 }
 
 enum AdminPage: String, CaseIterable, Identifiable {
-    case overview, approvals, users, classes, data, llm, server
+    case overview, approvals, users, classes, data, quota, llm, server
 
     var id: String { rawValue }
 
@@ -39,6 +39,7 @@ enum AdminPage: String, CaseIterable, Identifiable {
         case .users: return "用户与权限"
         case .classes: return "班级管理"
         case .data: return "数据中心"
+        case .quota: return "额度管理"
         case .llm: return "AI 模型配置"
         case .server: return "服务器配置"
         }
@@ -51,6 +52,7 @@ enum AdminPage: String, CaseIterable, Identifiable {
         case .users: return "管理账号角色、启用状态、密码与删除账号"
         case .classes: return "查看后台全部班级、学生与作文任务"
         case .data: return "浏览与清理后台班级、任务、提交、模板与导出数据"
+        case .quota: return "以人民币计价的 AI 批改额度开关、默认额度与用户额度"
         case .llm: return "配置服务端批改所调用的大模型与 OCR Provider"
         case .server: return "调整服务端参数并查看运行信息"
         }
@@ -63,6 +65,7 @@ enum AdminPage: String, CaseIterable, Identifiable {
         case .users: return "person.2"
         case .classes: return "rectangle.3.group"
         case .data: return "cylinder.split.1x2"
+        case .quota: return "yensign.circle"
         case .llm: return "sparkles"
         case .server: return "gearshape"
         }
@@ -71,7 +74,7 @@ enum AdminPage: String, CaseIterable, Identifiable {
     var group: Int {
         switch self {
         case .overview, .approvals, .users, .classes, .data: return 0
-        case .llm, .server: return 1
+        case .quota, .llm, .server: return 1
         }
     }
 }

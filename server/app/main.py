@@ -1,14 +1,15 @@
 import os
 import re
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .database import SessionLocal, init_db
-from .routers import admin, auth, classes, corrections, exports, rubrics, stats, submissions, sync, tasks
+from .routers import admin, auth, classes, corrections, exports, quota, rubrics, stats, submissions, sync, tasks
+from .services.quota import QuotaExceededError
 from .services.system_config import apply_saved_settings
 
 ADMIN_UI_DIR = os.path.join(os.path.dirname(__file__), "admin_ui")
@@ -18,6 +19,11 @@ def create_app() -> FastAPI:
     os.makedirs(os.path.join(settings.storage_dir, "exports"), exist_ok=True)
     os.makedirs(os.path.join(settings.storage_dir, "submissions"), exist_ok=True)
     app = FastAPI(title=settings.app_name, version="0.3.0")
+
+    @app.exception_handler(QuotaExceededError)
+    async def quota_exceeded_handler(_request: Request, exc: QuotaExceededError):
+        return JSONResponse(status_code=402, content={"detail": str(exc)})
+
     init_db()
     db = SessionLocal()
     try:
@@ -32,7 +38,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    for module in (auth, admin, classes, rubrics, tasks, submissions, corrections, exports, stats, sync):
+    for module in (auth, admin, classes, rubrics, tasks, submissions, corrections, exports, stats, sync, quota):
         app.include_router(module.router)
 
     if os.path.isdir(ADMIN_UI_DIR):

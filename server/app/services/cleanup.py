@@ -12,10 +12,12 @@ from ..models import (
     EssayTask,
     Export,
     Klass,
+    QuotaUsage,
     RubricTemplate,
     Student,
     Submission,
     User,
+    UserQuota,
 )
 
 
@@ -29,7 +31,19 @@ def _remove_stored_file(rel_key: str) -> None:
         pass
 
 
-def delete_submission_data(db: Session, sub: Submission) -> None:
+def clear_submission_images(sub: Submission) -> None:
+    for key in list(sub.image_keys or []):
+        _remove_stored_file(key)
+    sub.image_keys = []
+
+
+def delete_submission_data(db: Session, sub: Submission, preserve_quota_history: bool = False) -> None:
+    if preserve_quota_history:
+        db.query(QuotaUsage).filter(QuotaUsage.submission_id == sub.id).update(
+            {"submission_id": None, "result_id": None}, synchronize_session=False
+        )
+    else:
+        db.query(QuotaUsage).filter(QuotaUsage.submission_id == sub.id).delete(synchronize_session=False)
     results = db.query(CorrectionResult).filter(CorrectionResult.submission_id == sub.id).all()
     for result in results:
         db.query(Annotation).filter(Annotation.result_id == result.id).delete(synchronize_session=False)
@@ -39,8 +53,7 @@ def delete_submission_data(db: Session, sub: Submission) -> None:
     for exp in db.query(Export).filter(Export.submission_id == sub.id).all():
         _remove_stored_file(exp.file_key)
         db.delete(exp)
-    for key in list(sub.image_keys or []):
-        _remove_stored_file(key)
+    clear_submission_images(sub)
     db.flush()
     db.delete(sub)
 
@@ -103,6 +116,11 @@ def delete_user_data(db: Session, user: User, reassign_to: User) -> None:
     db.query(AuditLog).filter(AuditLog.user_id == user.id).update(
         {"user_id": None}, synchronize_session=False
     )
+    db.query(CorrectionJob).filter(CorrectionJob.requested_by == user.id).update(
+        {"requested_by": None}, synchronize_session=False
+    )
+    db.query(QuotaUsage).filter(QuotaUsage.user_id == user.id).delete(synchronize_session=False)
+    db.query(UserQuota).filter(UserQuota.user_id == user.id).delete(synchronize_session=False)
     db.flush()
     db.delete(user)
 

@@ -5,6 +5,7 @@ struct DirectCorrectionOutcome {
     let annotations: [Annotation]
     let model: String
     let degraded: Bool
+    let usage: TokenUsagePayload?
 }
 
 struct DirectConnectionTest {
@@ -75,7 +76,7 @@ struct DirectLLMClient {
     func testConnection() async throws -> DirectConnectionTest {
         let messages: [[String: Any]] = [["role": "user", "content": "请只回复：OK"]]
         let started = Date()
-        let content = try await postChat(messages: messages, temperature: 0, jsonMode: false)
+        let (content, _) = try await postChat(messages: messages, temperature: 0, jsonMode: false)
         let latencyMs = max(0, Int((Date().timeIntervalSince(started) * 1000).rounded()))
         return DirectConnectionTest(
             reply: content.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -107,14 +108,40 @@ struct DirectLLMClient {
         ]
         let modelName = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        var usageTotals = (prompt: 0, completion: 0, total: 0)
+
+        func accumulate(_ usage: TokenUsagePayload?) {
+            guard let usage else { return }
+            usageTotals.prompt += usage.promptTokens ?? 0
+            usageTotals.completion += usage.completionTokens ?? 0
+            usageTotals.total += usage.totalTokens ?? ((usage.promptTokens ?? 0) + (usage.completionTokens ?? 0))
+        }
+
+        func aggregatedUsage() -> TokenUsagePayload? {
+            guard usageTotals.total > 0 else { return nil }
+            return TokenUsagePayload(
+                promptTokens: usageTotals.prompt,
+                completionTokens: usageTotals.completion,
+                totalTokens: usageTotals.total,
+                provider: modelName
+            )
+        }
+
         var lastParseError: DirectLLMError?
         let maxAttempts = 1 + max(0, contract.llm.maxParseRetries)
         for _ in 0..<maxAttempts {
             do {
-                let raw = try await postChat(messages: baseMessages, temperature: contract.llm.temperature, jsonMode: true)
+                let (raw, usage) = try await postChat(messages: baseMessages, temperature: contract.llm.temperature, jsonMode: true)
+                accumulate(usage)
                 let obj = try Self.parseJSONObject(raw)
                 let (content, annotations) = Self.validateOutput(obj, text: text, dimensions: textDims)
-                return DirectCorrectionOutcome(content: content, annotations: annotations, model: modelName, degraded: false)
+                return DirectCorrectionOutcome(
+                    content: content,
+                    annotations: annotations,
+                    model: modelName,
+                    degraded: false,
+                    usage: aggregatedUsage()
+                )
             } catch let e as DirectLLMError where Self.isParseFailure(e) {
                 lastParseError = e
             }
@@ -124,10 +151,17 @@ struct DirectLLMClient {
             var degradedMessages = baseMessages
             degradedMessages.append(["role": "user", "content": contract.llm.degradedInstruction])
             do {
-                let raw = try await postChat(messages: degradedMessages, temperature: contract.llm.temperature, jsonMode: true)
+                let (raw, usage) = try await postChat(messages: degradedMessages, temperature: contract.llm.temperature, jsonMode: true)
+                accumulate(usage)
                 let obj = try Self.parseJSONObject(raw)
                 let (content, _) = Self.validateOutput(obj, text: text, dimensions: textDims)
-                return DirectCorrectionOutcome(content: content, annotations: [], model: modelName, degraded: true)
+                return DirectCorrectionOutcome(
+                    content: content,
+                    annotations: [],
+                    model: modelName,
+                    degraded: true,
+                    usage: aggregatedUsage()
+                )
             } catch let e as DirectLLMError where Self.isParseFailure(e) {
                 throw lastParseError ?? e
             }
@@ -153,7 +187,7 @@ struct DirectLLMClient {
         return url
     }
 
-    private func postChat(messages: [[String: Any]], temperature: Double, jsonMode: Bool) async throws -> String {
+    private func postChat(messages: [[String: Any]], temperature: Double, jsonMode: Bool) async throws -> (content: String, usage: TokenUsagePayload?) {
         let apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty, !model.isEmpty else { throw DirectLLMError.notConfigured }
@@ -204,13 +238,35 @@ struct DirectLLMClient {
               let message = choices.first?["message"] as? [String: Any] else {
             throw DirectLLMError.invalidResponse("缺少 choices 字段")
         }
+        let usage = Self.parseUsage(from: obj, provider: model)
         if let content = message["content"] as? String {
-            return content
+            return (content, usage)
         }
         if let parts = message["content"] as? [[String: Any]] {
-            return parts.compactMap { $0["text"] as? String }.joined()
+            return (parts.compactMap { $0["text"] as? String }.joined(), usage)
         }
         throw DirectLLMError.emptyOutput
+    }
+
+    private static func intValue(_ raw: Any?) -> Int {
+        if let n = raw as? NSNumber { return max(0, n.intValue) }
+        if let s = raw as? String, let d = Double(s) { return max(0, Int(d)) }
+        return 0
+    }
+
+    private static func parseUsage(from obj: [String: Any], provider: String) -> TokenUsagePayload? {
+        guard let usage = obj["usage"] as? [String: Any] else { return nil }
+        let prompt = intValue(usage["prompt_tokens"] ?? usage["input_tokens"])
+        let completion = intValue(usage["completion_tokens"] ?? usage["output_tokens"])
+        var total = intValue(usage["total_tokens"])
+        if total <= 0 { total = prompt + completion }
+        guard total > 0 else { return nil }
+        return TokenUsagePayload(
+            promptTokens: prompt,
+            completionTokens: completion,
+            totalTokens: total,
+            provider: provider
+        )
     }
 
     private static func errorMessage(from data: Data) -> String {

@@ -116,6 +116,7 @@ class CorrectionJob(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), index=True)
+    requested_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     job_type: Mapped[str] = mapped_column(String(32), default="correct")
     # queued | running | succeeded | failed
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
@@ -191,3 +192,29 @@ class SystemSetting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class UserQuota(Base):
+    __tablename__ = "user_quotas"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    # None means the user follows the global default quota; 0 is a valid explicit zero quota.
+    quota_cny: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    used_cny: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class QuotaUsage(Base):
+    __tablename__ = "quota_usages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    submission_id: Mapped[Optional[int]] = mapped_column(ForeignKey("submissions.id"), nullable=True)
+    result_id: Mapped[Optional[int]] = mapped_column(ForeignKey("correction_results.id"), nullable=True)
+    source: Mapped[str] = mapped_column(String(16), default="server")  # server | local_sync
+    model: Mapped[str] = mapped_column(String(64), default="")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_cny: Mapped[float] = mapped_column(Float, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

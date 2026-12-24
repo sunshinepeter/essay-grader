@@ -35,6 +35,8 @@ struct ShellView: View {
             ClassesView()
         case .data:
             DataCenterView()
+        case .quota:
+            QuotaView()
         case .llm:
             LLMConfigView()
         case .server:

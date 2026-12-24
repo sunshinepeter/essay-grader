@@ -14,6 +14,7 @@ const PAGE_META = {
   overview: ['概览', '后台运行状态与待办事项'],
   approvals: ['注册审核', '审核新注册教师账号，通过后才可登录使用'],
   users: ['用户与权限', '管理账号角色、启用状态、密码与删除账号'],
+  quota: ['额度管理', '以人民币计价的 AI 批改额度开关、默认额度与用户额度'],
   classes: ['班级管理', '查看后台全部班级、学生与作文任务'],
   data: ['数据中心', '浏览与清理后台班级、任务、提交、模板与导出数据'],
   llm: ['AI 模型配置', '配置服务端批改所调用的大模型与 OCR Provider'],
@@ -73,6 +74,19 @@ function fmtDate(value) {
   if (isNaN(d.getTime())) return esc(value);
   const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtCNY(value, digits = 2) {
+  const n = Number(value || 0);
+  if (!isFinite(n)) return '¥0.00';
+  return '¥' + n.toFixed(digits);
+}
+
+function fmtTokens(value) {
+  const n = Number(value || 0);
+  if (n >= 1000000) return (n / 1000000).toFixed(2) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 'K';
+  return String(n);
 }
 
 function fmtBytes(bytes) {
@@ -216,6 +230,7 @@ async function loadPage(page) {
     if (page === 'overview') await renderOverview();
     else if (page === 'approvals') await renderApprovals();
     else if (page === 'users') await renderUsers();
+    else if (page === 'quota') await renderQuota();
     else if (page === 'classes') await renderClasses();
     else if (page === 'data') await renderData();
     else if (page === 'llm') await renderLlm();
@@ -935,6 +950,179 @@ async function saveServerConfig() {
 }
 
 // ---------------------------------------------------------------------------
+// RMB quota management
+// ---------------------------------------------------------------------------
+
+function quotaModeBadge(u) {
+  return u.quota_cny === null || u.quota_cny === undefined
+    ? '<span class="badge badge-gray">跟随默认</span>'
+    : '<span class="badge badge-blue">自定义</span>';
+}
+
+function quotaUsageRows(rows) {
+  if (!rows.length) return '<tr><td colspan="8" class="empty-cell">暂无额度消耗记录</td></tr>';
+  return rows.map((r) => `<tr>
+    <td class="cell-muted">${esc(fmtDate(r.created_at))}</td>
+    <td><div class="cell-main">${esc(r.user_name)}</div><div class="cell-sub">${esc(r.user_login || '—')}</div></td>
+    <td><span class="badge ${r.source === 'local_sync' ? 'badge-purple' : 'badge-cyan'}">${r.source === 'local_sync' ? '本地同步' : '服务端'}</span></td>
+    <td class="cell-muted">${esc(r.model || '—')}</td>
+    <td class="cell-muted">${fmtTokens(r.prompt_tokens)} / ${fmtTokens(r.completion_tokens)}</td>
+    <td>${fmtTokens(r.total_tokens)}</td>
+    <td><strong>${esc(fmtCNY(r.cost_cny, 4))}</strong></td>
+    <td class="cell-muted">${r.submission_id ? '提交 #' + r.submission_id : '—'}</td>
+  </tr>`).join('');
+}
+
+async function renderQuota() {
+  const [cfg, users, usages] = await Promise.all([
+    API.get('/api/admin/config/quota'),
+    API.get('/api/admin/users'),
+    API.get('/api/admin/quota/usages?limit=100'),
+  ]);
+  state.users = users;
+  const enabled = !!cfg.enabled;
+  const activeCount = users.filter((u) => u.used_cny > 0).length;
+  const userRows = users.length
+    ? users.map((u) => {
+        const custom = u.quota_cny !== null && u.quota_cny !== undefined;
+        const quota = Number(u.effective_quota_cny || 0);
+        const used = Number(u.used_cny || 0);
+        const exhausted = enabled && used >= quota - 1e-9;
+        return `<tr>
+          <td><div class="cell-main">${esc(u.name)}${u.id === state.user?.id ? ' <span class="badge badge-blue">当前</span>' : ''}</div>
+            <div class="cell-sub">${esc(u.login)} · ID ${u.id} · ${roleBadge(u.role)}</div></td>
+          <td>${quotaModeBadge(u)}${custom ? `<div class="cell-sub">自定义 ${esc(fmtCNY(u.quota_cny, 4))}</div>` : `<div class="cell-sub">默认 ${esc(fmtCNY(cfg.default_quota_cny, 4))}</div>`}</td>
+          <td><strong>${esc(fmtCNY(quota, 4))}</strong></td>
+          <td>${esc(fmtCNY(used, 4))}</td>
+          <td>${esc(fmtCNY(u.remaining_cny, 4))}${exhausted ? ' <span class="badge badge-red">已用尽</span>' : ''}</td>
+          <td><div class="cell-actions">
+            <button class="btn btn-sm btn-secondary" data-action="edit-quota" data-id="${u.id}">设置额度</button>
+            <button class="btn btn-sm btn-ghost" data-action="reset-user-quota" data-id="${u.id}">重置用量</button>
+          </div></td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="6" class="empty-cell">暂无用户</td></tr>';
+
+  $('pageContent').innerHTML = `
+    <div class="card">
+      <div class="card-title-row">
+        <div><h3 class="card-title">全局额度控制</h3>
+        <p class="card-desc">开启后，用户已用额度达到其额度上限时将无法再发起 AI 批改（服务端返回 402）；所有金额均以人民币（CNY）计价。</p></div>
+        <span class="badge ${enabled ? 'badge-green' : 'badge-gray'}">${enabled ? '额度控制已开启' : '额度控制已关闭'}</span>
+      </div>
+      <div class="form-grid">
+        <div class="field span-2"><span>额度控制开关</span>
+          <label class="switch-row" style="background:var(--fill);border-radius:10px;padding:9px 12px">
+            <span style="font-size:13px;color:var(--text)">启用按人民币计价的 AI 批改额度限制</span>
+            <input id="quotaEnabled" type="checkbox" ${enabled ? 'checked' : ''} />
+          </label></div>
+        <label class="field"><span>默认用户额度（人民币 元）</span>
+          <input id="quotaDefault" type="number" min="0" max="1000000" step="0.01" value="${cfg.default_quota_cny}" /></label>
+        <label class="field"><span>累计已用（全部用户）</span>
+          <input type="text" value="${esc(fmtCNY(cfg.total_used_cny, 4))}" disabled /></label>
+        <label class="field"><span>输入 Token 单价（元 / 百万 Token）</span>
+          <input id="quotaInputPrice" type="number" min="0" step="0.01" value="${cfg.input_price_cny_per_million}" /></label>
+        <label class="field"><span>输出 Token 单价（元 / 百万 Token）</span>
+          <input id="quotaOutputPrice" type="number" min="0" step="0.01" value="${cfg.output_price_cny_per_million}" /></label>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-primary" data-action="quota-save-config">保存配置</button>
+        <button class="btn btn-ghost" data-action="refresh-page">刷新</button>
+        <span class="card-desc">${cfg.updated_at ? '上次更新：' + esc(fmtDate(cfg.updated_at)) : '尚未通过后台修改'}</span>
+      </div>
+      <p class="note" style="margin-top:14px">费用按 Token 用量计算：输入 Token ÷ 1,000,000 × 输入单价 + 输出 Token ÷ 1,000,000 × 输出单价。服务端批改与 iOS 直连模式同步回服务器的批改结果都会按同一公式计费；额度控制关闭时仍会记录用量，但不会拦截批改。</p>
+    </div>
+    <div class="card">
+      <div class="card-title-row">
+        <div><h3 class="card-title">用户额度（${users.length} 位用户，${activeCount} 位有消耗）</h3>
+        <p class="card-desc">可为单个用户设置自定义额度（留空则跟随全局默认额度）；重置用量只清零已用金额，不删除历史消耗记录。</p></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>用户</th><th>额度类型</th><th>生效额度</th><th>已用</th><th>剩余</th><th>操作</th></tr></thead>
+        <tbody>${userRows}</tbody>
+      </table></div>
+    </div>
+    <div class="card">
+      <div class="card-title-row">
+        <div><h3 class="card-title">最近额度消耗（最新 100 条）</h3>
+        <p class="card-desc">记录服务端批改与本地同步批改的 Token 用量与人民币费用。</p></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>时间</th><th>用户</th><th>来源</th><th>模型</th><th>输入 / 输出 Token</th><th>总 Token</th><th>费用</th><th>关联提交</th></tr></thead>
+        <tbody>${quotaUsageRows(usages)}</tbody>
+      </table></div>
+    </div>`;
+}
+
+async function saveQuotaConfig() {
+  const enabled = !!$('quotaEnabled')?.checked;
+  const defaultQuota = Number($('quotaDefault')?.value);
+  const inputPrice = Number($('quotaInputPrice')?.value);
+  const outputPrice = Number($('quotaOutputPrice')?.value);
+  if (!isFinite(defaultQuota) || defaultQuota < 0 || defaultQuota > 1000000) {
+    toast('默认额度需为 0 - 1000000 元', 'err');
+    return;
+  }
+  if (!isFinite(inputPrice) || inputPrice < 0 || inputPrice > 100000) {
+    toast('输入 Token 单价需为 0 - 100000 元', 'err');
+    return;
+  }
+  if (!isFinite(outputPrice) || outputPrice < 0 || outputPrice > 100000) {
+    toast('输出 Token 单价需为 0 - 100000 元', 'err');
+    return;
+  }
+  await API.put('/api/admin/config/quota', {
+    enabled,
+    default_quota_cny: defaultQuota,
+    input_price_cny_per_million: inputPrice,
+    output_price_cny_per_million: outputPrice,
+  });
+  toast('额度配置已保存', 'ok');
+  await renderQuota();
+}
+
+function openQuotaModal(id) {
+  const u = state.users.find((x) => x.id === id);
+  if (!u) return;
+  const custom = u.quota_cny !== null && u.quota_cny !== undefined;
+  modalBodyOpen(`设置用户额度 · ${u.name}`, `
+    <div class="form-grid">
+      <label class="field span-2"><span>自定义额度（人民币 元；留空则跟随全局默认）</span>
+        <input id="modalQuotaInput" type="number" min="0" max="1000000" step="0.01" value="${custom ? u.quota_cny : ''}" placeholder="留空 = 跟随默认额度" /></label>
+    </div>
+    <p class="card-desc" style="margin-top:10px">当前已用 ${esc(fmtCNY(u.used_cny, 4))}，生效额度 ${esc(fmtCNY(u.effective_quota_cny, 4))}。额度设为 0 表示不允许继续批改（明确的零额度），留空才表示跟随全局默认额度。</p>
+  `, `<button class="btn btn-ghost" data-action="modal-close">取消</button>
+      <button class="btn btn-primary" data-action="save-user-quota" data-id="${u.id}">保存额度</button>`);
+  const input = $('modalQuotaInput');
+  if (input) input.focus();
+}
+
+async function saveUserQuota(id) {
+  const raw = ($('modalQuotaInput')?.value ?? '').trim();
+  let quota = null;
+  if (raw !== '') {
+    quota = Number(raw);
+    if (!isFinite(quota) || quota < 0 || quota > 1000000) {
+      toast('额度需为 0 - 1000000 元', 'err');
+      return;
+    }
+  }
+  await API.put(`/api/admin/users/${id}/quota`, { quota_cny: quota });
+  closeModal();
+  toast(quota === null ? '已恢复跟随全局默认额度' : '用户额度已更新', 'ok');
+  await renderQuota();
+}
+
+async function resetUserQuotaUsage(id) {
+  const u = state.users.find((x) => x.id === id);
+  const ok = await confirmDialog('重置已用额度', `确认将用户「${u ? u.name : id}」的已用额度清零吗？当前已用 ${fmtCNY(u?.used_cny, 4)}，历史消耗记录会保留。`, '确认重置');
+  if (!ok) return;
+  await API.put(`/api/admin/users/${id}/quota`, { reset_used: true });
+  toast('已用额度已重置', 'ok');
+  await renderQuota();
+}
+
+// ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
 
@@ -1073,6 +1261,18 @@ document.addEventListener('click', async (e) => {
         break;
       case 'srv-save':
         await saveServerConfig();
+        break;
+      case 'quota-save-config':
+        await saveQuotaConfig();
+        break;
+      case 'edit-quota':
+        openQuotaModal(id);
+        break;
+      case 'save-user-quota':
+        await saveUserQuota(id);
+        break;
+      case 'reset-user-quota':
+        await resetUserQuotaUsage(id);
         break;
       default:
         break;

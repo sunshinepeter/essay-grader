@@ -165,7 +165,8 @@ struct LocalSyncManager {
                     promptVersion: $0.promptVersion,
                     finalScore: $0.finalScore,
                     reviewedAt: $0.reviewedAt,
-                    annotations: $0.annotations
+                    annotations: $0.annotations,
+                    tokenUsage: $0.tokenUsage
                 )
             }
             let status: String

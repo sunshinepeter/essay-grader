@@ -502,7 +502,9 @@ struct ReviewWorkspaceView: View {
                 .font(.footnote)
                 .foregroundStyle(FS.textSecondary)
                 .lineSpacing(2)
-            if isLocal && !app.allowsDirectLLM {
+            if let blocked = app.quotaBlockedMessage {
+                WarningBanner(message: blocked)
+            } else if isLocal && !app.allowsDirectLLM {
                 WarningBanner(message: "当前为「仅服务端」连接模式：服务器不可达时仅支持录入与暂存草稿，联网后可批改；也可在「设置 → 连接模式」切换为自动或仅直连。")
             } else if isLocal && !app.llmConfig.isConfigured {
                 WarningBanner(message: "尚未配置大模型，请先到「设置 → AI 模型」填写并测试连接。")
@@ -1164,8 +1166,15 @@ struct ReviewWorkspaceView: View {
         }
         errorMessage = nil
         noticeMessage = nil
-        if isLocal {
-            Task {
+        Task {
+            if app.isOnline {
+                await app.refreshQuotaStatus()
+            }
+            if let blocked = app.quotaBlockedMessage {
+                errorMessage = blocked
+                return
+            }
+            if isLocal {
                 busyMessage = "AI 正在批改…"
                 defer { busyMessage = nil }
                 do {
@@ -1174,10 +1183,8 @@ struct ReviewWorkspaceView: View {
                 } catch {
                     errorMessage = error.localizedDescription
                 }
+                return
             }
-            return
-        }
-        Task {
             do {
                 let job = try await app.api.startCorrection(submissionId: submissionId)
                 serverJobId = job.id
@@ -1185,6 +1192,9 @@ struct ReviewWorkspaceView: View {
                 app.offline.updateSubmission(taskId: taskId, submissionId: submissionId) { $0.status = "correcting" }
                 serverCorrecting = true
             } catch {
+                if let apiErr = error as? APIError, apiErr.statusCode == 402 {
+                    await app.refreshQuotaStatus()
+                }
                 errorMessage = error.localizedDescription
             }
         }
@@ -1243,6 +1253,7 @@ struct ReviewWorkspaceView: View {
             app.offline.cacheResult(submissionId: submissionId, res)
             apply(result: res)
             await refreshSubmissionStamp()
+            await app.refreshQuotaStatus()
             serverCorrecting = false
             serverJobId = nil
             if hSize == .compact { compactPane = 1 }
@@ -1254,37 +1265,30 @@ struct ReviewWorkspaceView: View {
     }
 
     private func runDirect(text: String) async throws {
-        let cfg = app.llmConfig
-        guard cfg.isConfigured else { throw DirectLLMError.notConfigured }
-        let client = DirectLLMClient(config: cfg)
-        let outcome = try await client.correct(
-            text: text,
-            title: taskTitle,
-            grade: taskGrade,
-            genre: taskGenre,
+        let outcome = try await DirectCorrectionRunner(app: app).correct(
+            submission: submission,
+            taskId: taskId,
+            taskTitle: taskTitle,
+            taskGrade: taskGrade,
+            taskGenre: taskGenre,
             wordLimit: wordLimit,
             dimensions: dims
         )
-        let existing = app.offline.localResult(submissionId: submissionId)
-        let res = CorrectionResult(
-            id: submissionId,
-            submissionId: submissionId,
-            version: (existing?.version ?? 0) + 1,
-            aiResult: outcome.content,
-            teacherResult: nil,
-            model: outcome.model,
-            promptVersion: DirectLLMClient.promptVersion,
-            finalScore: nil,
-            reviewedBy: nil,
-            reviewedAt: nil,
-            annotations: outcome.annotations
-        )
-        app.offline.saveLocalResult(res)
-        app.offline.updateSubmission(taskId: taskId, submissionId: submissionId, markDirty: true) { $0.status = "corrected" }
         submission.status = "corrected"
-        apply(result: res)
+        if let saved = app.offline.localResult(submissionId: submissionId) {
+            apply(result: saved)
+        }
+        var notices: [String] = []
         if outcome.degraded {
-            noticeMessage = "模型多次未返回合法 JSON，已按降级策略生成「仅评分 + 总评」（无逐句批注）；可点击「重新批改」重试，或更换支持 JSON 输出的模型。"
+            notices.append("模型多次未返回合法 JSON，已按降级策略生成「仅评分 + 总评」（无逐句批注）；可点击「重新批改」重试，或更换支持 JSON 输出的模型。")
+        }
+        if let usage = outcome.usage, let status = app.quotaStatus, status.enabled {
+            let cost = Double(usage.promptTokens ?? 0) / 1_000_000 * status.inputPriceCnyPerMillion
+                + Double(usage.completionTokens ?? 0) / 1_000_000 * status.outputPriceCnyPerMillion
+            notices.append("本次直连批改消耗约 \(fmtCNY(cost, digits: 4))，同步到服务器后计入额度。")
+        }
+        if !notices.isEmpty {
+            noticeMessage = notices.joined(separator: " ")
         }
     }
 
@@ -1339,23 +1343,20 @@ struct ReviewWorkspaceView: View {
             errorMessage = "请先完成 AI 批改，再导出报告"
             return
         }
+        let reportData = makeReportData(content: content, result: current)
+        let safeStudent = submission.studentName.isEmpty ? "学生" : submission.studentName
+        let safeTitle = taskTitle
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        let filename = "\(safeStudent)-\(safeTitle)-批改报告.pdf"
         Task {
             busyMessage = "正在生成 PDF…"
             errorMessage = nil
             defer { busyMessage = nil }
             do {
-                let safeStudent = submission.studentName.isEmpty ? "学生" : submission.studentName
-                let safeTitle = taskTitle
-                    .replacingOccurrences(of: "/", with: "_")
-                    .replacingOccurrences(of: ":", with: "_")
-                let filename = "\(safeStudent)-\(safeTitle)-批改报告.pdf"
-                let data: Data
-                if isLocal {
-                    data = LocalPDF.render(makeReportData(content: content, result: current))
-                } else {
-                    let info = try await app.api.createExport(exportType: "pdf", submissionId: submissionId, taskId: nil)
-                    data = try await app.api.downloadExport(downloadUrl: info.downloadUrl)
-                }
+                let data = await Task.detached(priority: .userInitiated) {
+                    LocalPDF.render(reportData)
+                }.value
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
                 try data.write(to: url, options: .atomic)
                 shareItem = ShareItem(url: url)
@@ -1366,16 +1367,7 @@ struct ReviewWorkspaceView: View {
     }
 
     private func makeReportData(content: ResultContent, result current: CorrectionResult) -> LocalPDF.ReportData {
-        let orderedKeys = orderedDims.map { $0.key }.filter { content.scores[$0] != nil }
-        let extras = content.scores.keys.filter { k in !orderedKeys.contains(k) }.sorted()
-        let lines: [LocalPDF.ReportData.ScoreLine] = (orderedKeys + extras).compactMap { key in
-            guard let item = content.scores[key] else { return nil }
-            let name = dims.first(where: { $0.key == key })?.name ?? key
-            return LocalPDF.ReportData.ScoreLine(name: name, score: item.score, max: item.max, comment: item.comment)
-        }
-        let tScore = ((content.scores.values.reduce(0) { $0 + $1.score }) * 10).rounded() / 10
-        let tMax = ((content.scores.values.reduce(0) { $0 + $1.max }) * 10).rounded() / 10
-        return LocalPDF.ReportData(
+        LocalPDF.makeReportData(
             taskTitle: taskTitle,
             grade: taskGrade,
             genre: taskGenre,
@@ -1383,15 +1375,11 @@ struct ReviewWorkspaceView: View {
             studentNo: submission.studentNo,
             statusLabel: current.isReviewed ? "已复核" : "AI 初评（待复核）",
             model: current.model,
-            scores: lines,
-            totalScore: tScore,
-            totalMax: tMax,
-            summary: content.summary,
-            strengths: content.strengths,
-            improvements: content.improvements,
-            nextSteps: content.nextSteps,
+            dims: dims,
+            content: content,
             annotations: workingAnnotations,
-            essayText: essayText
+            essayText: essayText,
+            essayFromOCR: submission.isOCRText
         )
     }
 }

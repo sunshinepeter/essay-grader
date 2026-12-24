@@ -216,6 +216,10 @@ final class APIClient {
         try await request("GET", "/api/auth/me")
     }
 
+    func quotaStatus() async throws -> QuotaStatus {
+        try await request("GET", "/api/quota/me")
+    }
+
     // MARK: - Classes & students
 
     func listClasses() async throws -> [ClassInfo] {
@@ -402,6 +406,10 @@ final class APIClient {
 
     func getResult(submissionId: Int) async throws -> CorrectionResult {
         try await request("GET", "/api/submissions/\(submissionId)/result")
+    }
+
+    func listTaskResults(taskId: Int) async throws -> [CorrectionResult] {
+        try await request("GET", "/api/tasks/\(taskId)/results")
     }
 
     func review(submissionId: Int, payload: ReviewPayload) async throws -> CorrectionResult {

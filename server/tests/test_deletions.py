@@ -82,6 +82,34 @@ def test_delete_task_cascades_submissions(client, seed, teacher_headers):
     assert not os.path.exists(stored_path)
 
 
+def test_create_submission_overwrites_same_student(client, seed, teacher_headers):
+    task_id = _new_task(client, teacher_headers, seed["class_id"], "《我的暑假》覆盖提交")
+    student_id = seed["student_ids"][1]
+    old_id, old_key, _ = _new_submission_with_image(client, teacher_headers, task_id, student_id)
+    old_path = os.path.join(os.environ["EG_STORAGE_DIR"], old_key)
+
+    job = client.post("/api/submissions/{}/correct".format(old_id), headers=teacher_headers)
+    assert job.status_code == 202, job.text
+    assert _wait_job(client, teacher_headers, job.json()["id"])["status"] == "succeeded"
+    assert client.get("/api/submissions/{}/result".format(old_id), headers=teacher_headers).status_code == 200
+
+    created = client.post(
+        "/api/submissions",
+        headers=teacher_headers,
+        json={"task_id": task_id, "student_id": student_id, "text": "第二次提交的作文。"},
+    )
+    assert created.status_code == 201, created.text
+    new_id = created.json()["id"]
+    assert new_id != old_id
+    assert created.json()["clean_text"] == "第二次提交的作文。"
+
+    assert client.get("/api/submissions/{}".format(old_id), headers=teacher_headers).status_code == 404
+    assert client.get("/api/submissions/{}/result".format(old_id), headers=teacher_headers).status_code == 404
+    assert not os.path.exists(old_path)
+    subs = client.get("/api/tasks/{}/submissions".format(task_id), headers=teacher_headers).json()
+    assert [s["id"] for s in subs] == [new_id]
+
+
 def test_delete_student_removes_student_and_submissions(client, seed, teacher_headers, outsider_headers):
     created = client.post("/api/classes", headers=teacher_headers, json={"name": "初二(9)班", "grade": "八年级"})
     assert created.status_code == 201, created.text

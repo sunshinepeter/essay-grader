@@ -9,6 +9,7 @@ from .contract import load_contract
 from .prompts import PROMPT_VERSION
 from .providers import get_llm_provider
 from .validation import build_sentences, validate_ai_output
+from ..services.quota import ensure_quota_available, record_usage
 
 
 def run_correction_pipeline(
@@ -17,6 +18,7 @@ def run_correction_pipeline(
     task: Optional[EssayTask],
     rubric: Optional[RubricTemplate],
     provider: Optional[Any] = None,
+    user_id: Optional[int] = None,
 ) -> CorrectionResult:
     """Run OCR-clean text -> LLM correction -> validation -> persist result/annotations."""
     text = (submission.clean_text or submission.raw_text or "").strip()
@@ -42,21 +44,41 @@ def run_correction_pipeline(
         },
     }
 
+    ensure_quota_available(db, user_id)
     llm = provider or get_llm_provider()
     raw_out, usage = llm.correct(payload)
+    usage = dict(usage or {})
     validated = validate_ai_output(raw_out, text, dims)
+    model_name = str(usage.get("provider") or settings.llm_model)
 
     existing = db.query(CorrectionResult).filter(CorrectionResult.submission_id == submission.id).count()
     result = CorrectionResult(
         submission_id=submission.id,
         version=existing + 1,
         ai_result=validated,
-        model=str(usage.get("provider") or settings.llm_model),
+        model=model_name,
         prompt_version=PROMPT_VERSION,
         token_usage=usage,
     )
     db.add(result)
     db.flush()
+
+    if user_id:
+        charge = record_usage(
+            db,
+            user_id,
+            usage,
+            source="server",
+            model=model_name,
+            submission_id=submission.id,
+            result_id=result.id,
+        )
+        if charge["charged"]:
+            usage = dict(usage)
+            usage["cost_cny"] = charge["cost_cny"]
+            usage["quota_charged"] = True
+            usage["billed_to"] = user_id
+            result.token_usage = usage
 
     for a in validated["annotations"]:
         db.add(

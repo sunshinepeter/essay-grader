@@ -37,7 +37,11 @@ class JobRunner:
 
             task = db.get(EssayTask, submission.task_id)
             rubric = db.get(RubricTemplate, task.rubric_id) if task and task.rubric_id else None
-            run_correction_pipeline(db, submission, task, rubric)
+            billing_user_id = job.requested_by
+            if billing_user_id is None and task is not None:
+                billing_user_id = task.created_by
+                job.requested_by = billing_user_id
+            run_correction_pipeline(db, submission, task, rubric, user_id=billing_user_id)
 
             job = db.get(CorrectionJob, job_id)
             if job is not None:

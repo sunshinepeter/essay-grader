@@ -135,6 +135,14 @@ def test_sync_local_workspace_idempotent_and_imports_result(client, teacher_head
     assert result["annotations"][0]["status"] == "accepted"
     assert result["annotations"][0]["quote"] == "我因该多帮奶奶做家务"
 
+    bulk = client.get("/api/tasks/{}/results".format(task_id), headers=teacher_headers)
+    assert bulk.status_code == 200, bulk.text
+    bulk_data = bulk.json()
+    assert len(bulk_data) == 1
+    assert bulk_data[0]["submission_id"] == sub_id
+    assert bulk_data[0]["teacher_result"]["total_score"] == 89.0
+    assert bulk_data[0]["annotations"][0]["quote"] == "我因该多帮奶奶做家务"
+
     stats = client.get("/api/stats/tasks/{}".format(task_id), headers=teacher_headers).json()
     assert stats["submission_count"] == 1
     assert stats["reviewed_count"] == 1
@@ -197,3 +205,53 @@ def test_sync_local_ai_only_and_offline_text_edit(client, teacher_headers):
     # Result can be fetched again and remains intact after a text-only sync.
     again = client.get("/api/submissions/{}/result".format(sub_id), headers=teacher_headers).json()
     assert again["ai_result"]["total_score"] == 87.0
+
+
+def test_sync_new_local_submission_overwrites_existing_server_submission(client, teacher_headers):
+    payload = _sync_payload(teacher=False)
+    payload["classes"][0]["name"] = "直连覆盖同步班"
+    payload["students"][0]["name"] = "覆盖学生甲"
+    payload["students"][1]["name"] = "覆盖学生乙"
+    payload["tasks"][0]["title"] = "《本地覆盖作文》"
+    payload["submissions"][0]["client_id"] = -20
+    payload["submissions"][0]["student_name"] = "覆盖学生甲"
+    payload["submissions"][0]["student_no"] = ""
+    payload["submissions"][0]["student_client_id"] = -2
+    first = client.post("/api/sync", headers=teacher_headers, json=payload)
+    assert first.status_code == 200, first.text
+    data = first.json()
+    sub_id = data["submissions"][0]["server_id"]
+    assert client.get("/api/submissions/{}/result".format(sub_id), headers=teacher_headers).status_code == 200
+
+    replacement = {
+        "classes": [],
+        "students": [],
+        "tasks": [],
+        "submissions": [
+            {
+                "client_id": -21,
+                "task_client_id": data["tasks"][0]["server_id"],
+                "student_client_id": data["submissions"][0]["student_id"],
+                "student_name": "覆盖学生甲",
+                "student_no": "",
+                "source_type": "text",
+                "raw_text": "第二次本地提交",
+                "ocr_text": None,
+                "clean_text": "第二次本地提交",
+                "status": "ocr_done",
+                "result": None,
+            }
+        ],
+    }
+    second = client.post("/api/sync", headers=teacher_headers, json=replacement)
+    assert second.status_code == 200, second.text
+    assert second.json()["submissions"][0]["server_id"] == sub_id
+    subs = client.get(
+        "/api/tasks/{}/submissions".format(data["tasks"][0]["server_id"]), headers=teacher_headers
+    ).json()
+    assert len(subs) == 1
+    assert subs[0]["id"] == sub_id
+    assert subs[0]["clean_text"] == "第二次本地提交"
+    assert subs[0]["status"] == "ocr_done"
+    assert client.get("/api/submissions/{}/result".format(sub_id), headers=teacher_headers).status_code == 404
+

@@ -152,6 +152,9 @@ struct Submission: Codable, Identifiable, Equatable {
         return rawText ?? ""
     }
 
+    /// Text came from handwriting recognition, so its line breaks follow the paper, not the essay.
+    var isOCRText: Bool { sourceType == "image" || sourceType == "both" }
+
     var statusLabel: String {
         switch status {
         case "pending": return "待录入"
@@ -180,8 +183,11 @@ struct BatchSubmissionResult: Codable {
     let total: Int
     let matched: Int
     let created: Int
+    var replaced: Int? = nil
     let unmatched: Int
     let items: [BatchSubmissionItem]
+
+    var replacedCount: Int { replaced ?? 0 }
 }
 
 struct ScoreItem: Codable, Equatable {
@@ -267,6 +273,37 @@ struct ResultContent: Codable, Equatable {
     var nextSteps: String
 }
 
+func fmtCNY(_ value: Double?, digits: Int = 2) -> String {
+    let n = value ?? 0
+    return String(format: "¥%.\(digits)f", n)
+}
+
+struct TokenUsagePayload: Codable, Equatable {
+    var promptTokens: Int?
+    var completionTokens: Int?
+    var totalTokens: Int?
+    var provider: String?
+    var costCny: Double?
+    var quotaCharged: Bool?
+    var billedTo: Int?
+
+    var hasTokens: Bool { (totalTokens ?? 0) > 0 || (promptTokens ?? 0) > 0 || (completionTokens ?? 0) > 0 }
+}
+
+struct QuotaStatus: Codable, Equatable {
+    let enabled: Bool
+    let quotaCny: Double
+    let customQuotaCny: Double?
+    let defaultQuotaCny: Double
+    let usedCny: Double
+    let remainingCny: Double
+    let exceeded: Bool
+    let inputPriceCnyPerMillion: Double
+    let outputPriceCnyPerMillion: Double
+
+    var isExceeded: Bool { enabled && exceeded }
+}
+
 struct CorrectionResult: Codable, Equatable {
     var id: Int
     var submissionId: Int
@@ -279,6 +316,7 @@ struct CorrectionResult: Codable, Equatable {
     var reviewedBy: Int?
     var reviewedAt: String?
     var annotations: [Annotation]
+    var tokenUsage: TokenUsagePayload? = nil
 
     var currentContent: ResultContent { teacherResult ?? aiResult }
     var isReviewed: Bool { teacherResult != nil }
@@ -410,6 +448,7 @@ struct SyncResultPayload: Codable {
     let finalScore: Double?
     let reviewedAt: String?
     let annotations: [Annotation]
+    let tokenUsage: TokenUsagePayload?
 }
 
 struct SyncSubmissionPayload: Codable {

@@ -26,6 +26,15 @@ struct AdminUser: Codable, Identifiable, Hashable {
     var schoolName: String?
     var classCount: Int?
     var createdAt: String?
+    var quotaCny: Double?
+    var effectiveQuotaCny: Double?
+    var usedCny: Double?
+    var remainingCny: Double?
+
+    var hasCustomQuota: Bool { quotaCny != nil }
+    var effectiveQuota: Double { effectiveQuotaCny ?? 0 }
+    var used: Double { usedCny ?? 0 }
+    var remaining: Double { remainingCny ?? 0 }
 }
 
 struct Counts: Codable {
@@ -257,4 +266,29 @@ struct AdminServerConfig: Codable {
 struct ClearDataResponse: Codable {
     let cleared: String
     let count: Int
+}
+
+struct AdminQuotaConfig: Codable {
+    let enabled: Bool
+    let defaultQuotaCny: Double
+    let inputPriceCnyPerMillion: Double
+    let outputPriceCnyPerMillion: Double
+    let totalUsedCny: Double
+    let updatedAt: String?
+}
+
+struct AdminQuotaUsage: Codable, Identifiable, Hashable {
+    let id: Int
+    let userId: Int
+    let userName: String
+    let userLogin: String
+    let submissionId: Int?
+    let resultId: Int?
+    let source: String
+    let model: String
+    let promptTokens: Int
+    let completionTokens: Int
+    let totalTokens: Int
+    let costCny: Double
+    let createdAt: String
 }

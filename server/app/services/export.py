@@ -55,6 +55,77 @@ def _safe_text(value: Any) -> str:
     return str(value if value is not None else "").replace("\r\n", "\n").strip()
 
 
+def _normalize_essay_text(raw: Any) -> str:
+    unified = _safe_text(raw).replace("\r", "\n")
+    paragraphs: List[str] = []
+    current = ""
+    for raw_line in unified.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            if current:
+                paragraphs.append(current)
+                current = ""
+            continue
+        if not current:
+            current = line
+        else:
+            l, r = current[-1], line[0]
+            if l.isascii() and r.isascii() and l.isalnum() and r.isalnum():
+                current += " " + line
+            else:
+                current += line
+    if current:
+        paragraphs.append(current)
+    return "\n".join(paragraphs)
+
+
+def _draw_wrapped_row(
+    pdf,
+    widths: List[float],
+    values: List[Any],
+    aligns: List[str],
+    line_height: float = 5.0,
+    padding: float = 1.2,
+) -> None:
+    texts = [_safe_text(v) for v in values]
+    heights: List[float] = []
+    for width, text in zip(widths, texts):
+        measured = pdf.multi_cell(
+            width,
+            line_height,
+            text,
+            border=0,
+            align="L",
+            dry_run=True,
+            output="HEIGHT",
+            wrapmode="CHAR",
+            padding=padding,
+        )
+        heights.append(float(measured))
+    row_height = max(heights)
+    if pdf.get_y() + row_height > pdf.page_break_trigger:
+        pdf.add_page()
+    x0 = pdf.l_margin
+    y0 = pdf.get_y()
+    x = x0
+    for width, text, align in zip(widths, texts, aligns):
+        pdf.rect(x, y0, width, row_height)
+        pdf.set_xy(x, y0)
+        pdf.multi_cell(
+            width,
+            line_height,
+            text,
+            border=0,
+            align=align,
+            new_x="LEFT",
+            new_y="TOP",
+            wrapmode="CHAR",
+            padding=padding,
+        )
+        x += width
+    pdf.set_xy(x0, y0 + row_height)
+
+
 def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
     """Render a single essay correction report.
 
@@ -75,9 +146,15 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
             _safe_text(data.get("student_no")),
             _safe_text(data.get("task_title")),
         )
-        pdf.multi_cell(w, 5, _safe_text(meta))
+        pdf.multi_cell(w, 5, _safe_text(meta), new_x="LMARGIN", new_y="NEXT")
         status_note = "教师已复核" if data.get("reviewed") else "AI 初评，待教师复核"
-        pdf.multi_cell(w, 5, _safe_text("批改状态：{} ｜ AI 仅提供初评建议，最终评分以教师确认为准".format(status_note)))
+        pdf.multi_cell(
+            w,
+            5,
+            _safe_text("批改状态：{} ｜ AI 仅提供初评建议，最终评分以教师确认为准".format(status_note)),
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
         pdf.ln(2)
 
         # Score table
@@ -85,18 +162,18 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
         pdf.cell(w, 7, _safe_text("一、评分"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font_size(9)
         col_w = [w * 0.22, w * 0.12, w * 0.66]
-        pdf.cell(col_w[0], 6, _safe_text("维度"), border=1)
-        pdf.cell(col_w[1], 6, _safe_text("得分"), border=1)
-        pdf.cell(col_w[2], 6, _safe_text("评分理由"), border=1, new_x="LMARGIN", new_y="NEXT")
+        _draw_wrapped_row(pdf, col_w, ["维度", "得分", "评分理由"], ["L", "C", "L"])
         for dim in data.get("dimensions", []):
-            pdf.cell(col_w[0], 6, _safe_text(dim.get("name")), border=1)
-            pdf.cell(
-                col_w[1],
-                6,
-                _safe_text("{} / {}".format(dim.get("score"), dim.get("max"))),
-                border=1,
+            _draw_wrapped_row(
+                pdf,
+                col_w,
+                [
+                    dim.get("name"),
+                    "{} / {}".format(dim.get("score"), dim.get("max")),
+                    dim.get("comment"),
+                ],
+                ["L", "C", "L"],
             )
-            pdf.cell(col_w[2], 6, _safe_text(dim.get("comment")), border=1, new_x="LMARGIN", new_y="NEXT")
         pdf.set_font_size(10)
         pdf.cell(
             w,
@@ -111,7 +188,7 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
         pdf.set_font_size(11)
         pdf.cell(w, 7, _safe_text("二、总评"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font_size(9)
-        pdf.multi_cell(w, 5.5, _safe_text(data.get("summary") or "（无）"))
+        pdf.multi_cell(w, 5.5, _safe_text(data.get("summary") or "（无）"), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(1)
 
         strengths = data.get("strengths") or []
@@ -130,6 +207,8 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
                     _safe_text(next_steps) or "（无）",
                 )
             ),
+            new_x="LMARGIN",
+            new_y="NEXT",
         )
         pdf.ln(1)
 
@@ -139,7 +218,7 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
         pdf.cell(w, 7, _safe_text("四、逐句批注（{} 条）".format(len(annotations))), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font_size(9)
         if not annotations:
-            pdf.multi_cell(w, 5.5, _safe_text("（无批注）"))
+            pdf.multi_cell(w, 5.5, _safe_text("（无批注）"), new_x="LMARGIN", new_y="NEXT")
         for i, a in enumerate(annotations, start=1):
             sev = SEVERITY_LABEL.get(a.get("severity", ""), a.get("severity", ""))
             source = "教师" if a.get("source") == "teacher" else "AI"
@@ -150,7 +229,7 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
             ]
             if a.get("revised"):
                 lines.append("    修改示例：{}".format(_safe_text(a.get("revised"))))
-            pdf.multi_cell(w, 5.2, _safe_text("\n".join(lines)))
+            pdf.multi_cell(w, 5.2, _safe_text("\n".join(lines)), new_x="LMARGIN", new_y="NEXT")
             pdf.ln(1)
         pdf.ln(1)
 
@@ -158,7 +237,13 @@ def render_pdf_report(data: Dict[str, Any], output_path: str) -> None:
         pdf.set_font_size(11)
         pdf.cell(w, 7, _safe_text("五、作文原文"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font_size(9)
-        pdf.multi_cell(w, 5.5, _safe_text(data.get("text")))
+        pdf.multi_cell(
+            w,
+            5.5,
+            _safe_text(_normalize_essay_text(data.get("text"))),
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
 
         pdf.output(output_path)
 

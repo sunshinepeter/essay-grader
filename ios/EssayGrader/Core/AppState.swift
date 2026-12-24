@@ -83,12 +83,14 @@ final class AppState: ObservableObject {
     @Published var lastSyncMessage: String?
     @Published var lastSyncFailed = false
     @Published var pendingSyncCount = 0
+    @Published var quotaStatus: QuotaStatus?
 
     let api: APIClient
     let offline: OfflineStore
     private var syncTask: Task<Void, Never>?
 
     private static let cachedUserKey = "cachedUserJSON"
+    private static let cachedQuotaKey = "cachedQuotaStatusJSON"
     private static let directModeNoticeKey = "directModeNoticeAcknowledged"
 
     init() {
@@ -108,6 +110,9 @@ final class AppState: ObservableObject {
         self.llmConfig = LLMConfigStore.load()
         self.api = APIClient(baseURL: url)
         self.offline = OfflineStore()
+        if let data = UserDefaults.standard.data(forKey: Self.cachedQuotaKey) {
+            self.quotaStatus = try? JSONDecoder().decode(QuotaStatus.self, from: data)
+        }
         self.api.onTokensRefreshed = { access, refresh in
             KeychainStore.set(access, forKey: "accessToken")
             KeychainStore.set(refresh, forKey: "refreshToken")
@@ -145,6 +150,54 @@ final class AppState: ObservableObject {
     var allowsDirectLLM: Bool { connectionMode != .serverOnly }
 
     var activeRubricFallback: [RubricDimension] { DirectLLMClient.defaultDimensions }
+
+    var quotaExceeded: Bool { quotaStatus?.isExceeded == true }
+
+    var quotaBlockedMessage: String? {
+        guard let status = quotaStatus, status.isExceeded else { return nil }
+        return "AI 批改额度已用完（已用 \(fmtCNY(status.usedCny, digits: 4)) / 额度 \(fmtCNY(status.quotaCny, digits: 4))，按人民币计价）。请联系管理员调整额度或关闭额度限制。"
+    }
+
+    /// Pulls the current RMB quota status from the server (best effort; keeps cached status on failure).
+    func refreshQuotaStatus() async {
+        guard isLoggedIn, connectionMode != .directOnly else { return }
+        do {
+            let status = try await api.quotaStatus()
+            applyQuotaStatus(status)
+        } catch {
+            // Quota refresh failures are non-fatal; server-side enforcement still applies.
+        }
+    }
+
+    private func applyQuotaStatus(_ status: QuotaStatus) {
+        quotaStatus = status
+        if let data = try? JSONEncoder().encode(status) {
+            UserDefaults.standard.set(data, forKey: Self.cachedQuotaKey)
+        }
+    }
+
+    /// Adds an estimated direct-mode cost to the cached quota status; the server remains authoritative after sync.
+    func noteLocalDirectUsage(_ usage: TokenUsagePayload?) {
+        guard let usage, usage.hasTokens, let current = quotaStatus else { return }
+        let cost = Double(usage.promptTokens ?? 0) / 1_000_000 * current.inputPriceCnyPerMillion
+            + Double(usage.completionTokens ?? 0) / 1_000_000 * current.outputPriceCnyPerMillion
+        guard cost > 0 else { return }
+        let used = ((current.usedCny + cost) * 1_000_000).rounded() / 1_000_000
+        let remaining = max(0, ((current.quotaCny - used) * 1_000_000).rounded() / 1_000_000)
+        applyQuotaStatus(
+            QuotaStatus(
+                enabled: current.enabled,
+                quotaCny: current.quotaCny,
+                customQuotaCny: current.customQuotaCny,
+                defaultQuotaCny: current.defaultQuotaCny,
+                usedCny: used,
+                remainingCny: remaining,
+                exceeded: used >= current.quotaCny - 1e-9,
+                inputPriceCnyPerMillion: current.inputPriceCnyPerMillion,
+                outputPriceCnyPerMillion: current.outputPriceCnyPerMillion
+            )
+        )
+    }
 
     func persistServerURL(_ url: String) {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -193,6 +246,7 @@ final class AppState: ObservableObject {
                     let me = try await api.me()
                     user = me
                     cacheUser(me)
+                    await refreshQuotaStatus()
                     scheduleSync()
                 } catch {
                     api.setTokens(access: nil, refresh: nil)
@@ -231,6 +285,7 @@ final class AppState: ObservableObject {
         cacheUser(token.user)
         user = token.user
         isOffline = false
+        Task { await refreshQuotaStatus() }
         scheduleSync()
     }
 
@@ -257,6 +312,7 @@ final class AppState: ObservableObject {
             }
             isOffline = false
             await syncIfNeeded()
+            await refreshQuotaStatus()
         } else {
             isOffline = true
         }
@@ -306,6 +362,7 @@ final class AppState: ObservableObject {
             } else {
                 lastSyncMessage = "本地没有待同步的数据"
             }
+            await refreshQuotaStatus()
         } catch {
             lastSyncMessage = "同步失败：\(error.localizedDescription)（联网后会继续自动重试）"
             lastSyncFailed = true
@@ -321,6 +378,8 @@ final class AppState: ObservableObject {
         KeychainStore.delete("accessToken")
         KeychainStore.delete("refreshToken")
         UserDefaults.standard.removeObject(forKey: Self.cachedUserKey)
+        UserDefaults.standard.removeObject(forKey: Self.cachedQuotaKey)
+        quotaStatus = nil
         if !keepOfflineData {
             offline.wipeAll()
         }

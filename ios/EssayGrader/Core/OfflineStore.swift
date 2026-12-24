@@ -449,6 +449,14 @@ final class OfflineStore {
         text: String,
         status: String = "pending"
     ) -> Submission {
+        let previous = cachedSubmissions(taskId: taskId).filter { old in
+            if studentId != 0 && old.studentId == studentId { return true }
+            guard !studentName.isEmpty, old.studentName == studentName else { return false }
+            return studentNo.isEmpty || old.studentNo.isEmpty || old.studentNo == studentNo
+        }
+        for old in previous {
+            deleteLocalSubmissionInternal(taskId: taskId, submissionId: old.id)
+        }
         let id = nextLocalId()
         let now = Self.timestamp()
         let sub = Submission(

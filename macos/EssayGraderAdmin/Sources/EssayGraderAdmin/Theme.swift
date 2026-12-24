@@ -66,6 +66,17 @@ func fmtDate(_ raw: String?) -> String {
     return out.string(from: parsed)
 }
 
+func fmtCNY(_ value: Double?, digits: Int = 2) -> String {
+    let n = value ?? 0
+    return String(format: "¥%.\(digits)f", n)
+}
+
+func fmtTokens(_ value: Int) -> String {
+    if value >= 1_000_000 { return String(format: "%.2fM", Double(value) / 1_000_000) }
+    if value >= 1_000 { return String(format: "%.1fK", Double(value) / 1_000) }
+    return "\(value)"
+}
+
 func fmtBytes(_ bytes: Int) -> String {
     let value = Double(bytes)
     if value < 1024 { return "\(bytes) B" }
