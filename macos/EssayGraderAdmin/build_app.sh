@@ -10,7 +10,7 @@ APP="$DIST/$APP_NAME.app"
 ICON_SRC="$ROOT/../../ios/EssayGrader/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
 
 cd "$ROOT"
-swift build -c release
+swift build -c release --disable-sandbox
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
