@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   macos-admin:
-    runs-on: macos-latest
+    # macos-latest (= macos-15) hosted runners keep failing to provision (job cancelled
+    # after 15 min with no step started; proven by the runner-check workflow on Dec 22),
+    # while macos-26 provisions fine - pin to it.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +34,7 @@ jobs:
           if-no-files-found: error
 
   ios:
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -72,11 +75,18 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* \
-            --title "杏坛点睛 ${TAG#v}" \
-            --notes-file .github/RELEASE_NOTES.md
+          # Idempotent: when the release already exists (e.g. re-pushed tag), just
+          # replace assets and refresh metadata instead of failing.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "杏坛点睛 ${TAG#v}" --notes-file .github/RELEASE_NOTES.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "杏坛点睛 ${TAG#v}" \
+              --notes-file .github/RELEASE_NOTES.md
+          fi
